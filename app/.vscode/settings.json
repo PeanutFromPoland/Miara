@@ -1,0 +1,5 @@
+{
+  "terminal.integrated.env.windows": {
+    "Path": "${env:USERPROFILE}\\flutter-3.47.8\\bin;${env:Path}"
+  }
+}
