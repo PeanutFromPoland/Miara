@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+part 'firebase_auth.dart';
+
 /// Adres API jest podawany podczas uruchomienia, np. przez
 /// --dart-define=API_BASE_URL=https://api.example.org.
 const apiBaseUrl = String.fromEnvironment('API_BASE_URL');
@@ -21,6 +23,14 @@ class ApiSession {
   final DateTime accessExpiresAt;
   final String refreshToken;
   final DateTime? refreshExpiresAt;
+
+  Map<String, dynamic> toJson() => {
+    'session_id': sessionId,
+    'access_token': accessToken,
+    'access_expires_at': accessExpiresAt.toIso8601String(),
+    'refresh_token': refreshToken,
+    'refresh_expires_at': refreshExpiresAt?.toIso8601String(),
+  };
 
   factory ApiSession.fromJson(Map<String, dynamic> json) => ApiSession(
     sessionId: json['session_id'] as String? ?? '',
@@ -133,23 +143,36 @@ class RecipeSearchResult {
   }
 }
 
-/// Klient kontraktu Miara v1. Token jest trzymany w pamięci procesu.
-/// Przed wdrożeniem trzeba podłączyć bezpieczny magazyn platformy dla sesji.
+/// Klient kontraktu Miara v1. Trwałość poświadczeń obsługuje kontroler konta.
 class ApiClient {
-  ApiClient({String? baseUrl, HttpClient? httpClient, this.onSessionChanged})
-    : _baseUri = _parseBaseUrl(baseUrl ?? apiBaseUrl),
-      _http = httpClient ?? HttpClient() {
+  ApiClient({
+    String? baseUrl,
+    HttpClient? httpClient,
+    this.onSessionChanged,
+    FirebaseAuthConfig? firebase,
+  }) : _baseUri = _parseBaseUrl(baseUrl ?? apiBaseUrl),
+       _http = httpClient ?? HttpClient(),
+       firebase = firebase ?? FirebaseAuthConfig.fromEnvironment() {
     _http.connectionTimeout = const Duration(seconds: 5);
   }
 
   final Uri _baseUri;
   final HttpClient _http;
+  final FirebaseAuthConfig? firebase;
   final void Function(ApiSession? session)? onSessionChanged;
+  final _sessionListeners = <void Function(ApiSession?)>{};
   ApiSession? _session;
   Future<void>? _refreshInFlight;
+  int _sessionGeneration = 0;
 
   ApiSession? get session => _session;
   bool get isConfigured => _baseUri.host.isNotEmpty;
+  String get serverOrigin => _baseUri.origin;
+  String get sessionStorageKey => firebase == null
+      ? serverOrigin
+      : jsonEncode([serverOrigin, firebase!.sessionNamespace]);
+
+  _FirebaseAuth get _firebaseAuth => _FirebaseAuth(firebase!, _http);
 
   static Uri _parseBaseUrl(String value) {
     if (value.trim().isEmpty) return Uri();
@@ -166,8 +189,24 @@ class ApiClient {
   }
 
   void setSession(ApiSession? session) {
+    _sessionGeneration++;
+    _refreshInFlight = null;
+    _logoutOperationId = null;
+    _publishSession(session);
+  }
+
+  void addSessionListener(void Function(ApiSession?) listener) =>
+      _sessionListeners.add(listener);
+
+  void removeSessionListener(void Function(ApiSession?) listener) =>
+      _sessionListeners.remove(listener);
+
+  void _publishSession(ApiSession? session) {
     _session = session;
     onSessionChanged?.call(session);
+    for (final listener in _sessionListeners.toList()) {
+      listener(session);
+    }
   }
 
   Future<ApiSession> login({
@@ -202,7 +241,69 @@ class ApiClient {
     return session;
   }
 
+  Future<String> registerFirebase(String email, String password) async {
+    final credentials = await _firebaseAuth.password(
+      email,
+      password,
+      register: true,
+    );
+    try {
+      await _firebaseAuth.verifyEmail(credentials);
+      return 'Wysłano link weryfikacyjny. Potwierdź adres, a potem zaloguj się.';
+    } on ApiException {
+      return 'Konto utworzono. Nie udało się wysłać linku. Użyj opcji „Wyślij link ponownie”.';
+    }
+  }
+
+  Future<void> resendFirebaseVerification(String email, String password) async {
+    final credentials = await _firebaseAuth.password(email, password);
+    await _firebaseAuth.verifyEmail(credentials);
+  }
+
+  Future<void> resetFirebasePassword(String email) =>
+      _firebaseAuth.resetPassword(email);
+
+  Future<Map<String, dynamic>> signInFirebasePassword(
+    String email,
+    String password, {
+    String? existingPassword,
+  }) async => _openFirebaseSession(
+    await _firebaseAuth.password(email, password),
+    link: existingPassword != null,
+    existingPassword: existingPassword,
+  );
+
+  Future<Map<String, dynamic>> signInFirebaseGoogle(
+    String googleIdToken, {
+    bool link = false,
+    String? existingPassword,
+  }) async => _openFirebaseSession(
+    await _firebaseAuth.google(googleIdToken),
+    link: link,
+    existingPassword: existingPassword,
+  );
+
+  Future<Map<String, dynamic>> _openFirebaseSession(
+    ApiSession candidate, {
+    required bool link,
+    String? existingPassword,
+  }) async {
+    final account = await _sendJson(
+      'POST',
+      link ? '/v1/auth/firebase/link' : '/v1/auth/firebase/session',
+      body: link ? {'existing_password': ?existingPassword} : null,
+      authenticated: false,
+      explicitBearer: candidate.accessToken,
+    );
+    setSession(candidate);
+    return account;
+  }
+
   Future<void> logout() async {
+    if (firebase != null) {
+      setSession(null);
+      return;
+    }
     await _sendJson(
       'POST',
       '/v1/auth/logout',
@@ -218,6 +319,37 @@ class ApiClient {
   String? _logoutOperationId;
 
   Future<Map<String, dynamic>> getMe() => _sendJson('GET', '/v1/me');
+
+  Future<Map<String, dynamic>> getSyncChanges({String? cursor}) =>
+      _sendJson('GET', '/v1/sync/changes', query: {'cursor': ?cursor});
+
+  Future<Map<String, dynamic>> getOperationReceipt(String operationId) =>
+      _sendJson('GET', '/v1/operations/${Uri.encodeComponent(operationId)}');
+
+  Future<void> writeAccountResource({
+    required String method,
+    required String path,
+    required String operationId,
+    required Map<String, dynamic> body,
+    int? deleteVersion,
+    String? expectedProfileId,
+  }) async {
+    await _sendJson(
+      method,
+      path,
+      operationKey: operationId,
+      body: method == 'DELETE'
+          ? null
+          : (expectedProfileId == null
+                ? body
+                : {...body, 'id': expectedProfileId}),
+      query: {
+        'version': ?deleteVersion?.toString(),
+        'id': ?(method == 'DELETE' ? expectedProfileId : null),
+      },
+      allowEmpty: method == 'DELETE',
+    );
+  }
 
   Future<Map<String, dynamic>> getProfile() => _sendJson('GET', '/v1/profile');
 
@@ -248,7 +380,7 @@ class ApiClient {
   }) => _sendJson(
     'DELETE',
     '/v1/profile',
-    body: {'version': version},
+    query: {'version': version.toString()},
     allowEmpty: true,
     operationKey: operationId,
   );
@@ -266,12 +398,12 @@ class ApiClient {
     'POST',
     '/v1/recipe-searches',
     body: {
-      'query': query,
+      'dish_name': query,
       'max_time_minutes': ?maxTimeMinutes,
-      'max_ingredients': ?maxIngredients,
-      'min_kcal_per_serving': ?minKcal,
-      'max_kcal_per_serving': ?maxKcal,
-      'min_protein_g_per_serving': ?minProteinG,
+      'max_ingredient_count': ?maxIngredients,
+      if (minKcal != null || maxKcal != null)
+        'kcal_per_serving': {'min': ?minKcal, 'max': ?maxKcal},
+      if (minProteinG != null) 'protein_g_per_serving': {'min': minProteinG},
       'vegetarian_only': ?vegetarianOnly,
     },
     operationKey: operationId,
@@ -317,7 +449,7 @@ class ApiClient {
     '/v1/plan/entries',
     body: {
       'id': id,
-      'local_date': date,
+      'date': date,
       'recipe_version_id': recipeVersionId,
       'servings': servings,
     },
@@ -343,7 +475,7 @@ class ApiClient {
   }) => _sendJson(
     'DELETE',
     '/v1/plan/entries/${Uri.encodeComponent(id)}',
-    body: {'version': version},
+    query: {'version': version.toString()},
     allowEmpty: true,
     operationKey: operationId,
   );
@@ -363,7 +495,7 @@ class ApiClient {
     '/v1/diary/entries',
     body: {
       'id': id,
-      'local_date': date,
+      'date': date,
       'origin': origin,
       'plan_entry_id': planEntryId,
       ...snapshot,
@@ -390,7 +522,7 @@ class ApiClient {
   }) => _sendJson(
     'DELETE',
     '/v1/diary/entries/${Uri.encodeComponent(id)}',
-    body: {'version': version},
+    query: {'version': version.toString()},
     allowEmpty: true,
     operationKey: operationId,
   );
@@ -405,6 +537,7 @@ class ApiClient {
     bool allowEmpty = false,
     bool mayRefresh = true,
     String? operationKey,
+    String? explicitBearer,
   }) async {
     if (!isConfigured) {
       throw const ApiException(
@@ -416,6 +549,7 @@ class ApiClient {
     final requestOperationKey = operationKey ?? newOperationId();
     final uri = _baseUri.resolve(path).replace(queryParameters: query);
     final bodyBytes = body == null ? null : utf8.encode(jsonEncode(body));
+    final generation = _sessionGeneration;
     final canRetry =
         retryable && (method == 'GET' || requestOperationKey.isNotEmpty);
     var attempt = 0;
@@ -423,24 +557,41 @@ class ApiClient {
     while (true) {
       attempt++;
       try {
+        if (authenticated) _checkSession(generation);
+        if (authenticated &&
+            mayRefresh &&
+            firebase != null &&
+            (_session?.accessExpiresAt.isBefore(
+                  DateTime.now().add(const Duration(seconds: 30)),
+                ) ??
+                false)) {
+          await _refreshSession();
+          _checkSession(generation);
+        }
         final request = await _http
             .openUrl(method, uri)
             .timeout(const Duration(seconds: 5));
+        if (authenticated && generation != _sessionGeneration) {
+          request.abort();
+          _checkSession(generation);
+        }
         request.headers.set(HttpHeaders.acceptHeader, 'application/json');
         request.headers.set('X-Client-Version', '1');
         if (bodyBytes != null) {
           request.headers.contentType = ContentType.json;
-          request.add(bodyBytes);
         }
         if (method != 'GET') {
           request.headers.set('Idempotency-Key', requestOperationKey);
         }
-        if (authenticated && _session != null) {
+        final bearer = authenticated ? _session?.accessToken : explicitBearer;
+        if (bearer != null) {
           request.headers.set(
             HttpHeaders.authorizationHeader,
-            'Bearer ${_session!.accessToken}',
+            'Bearer $bearer',
           );
         }
+        // Zapis treści zamyka nagłówki, więc musi nastąpić po ich ustawieniu.
+        if (bodyBytes != null) request.add(bodyBytes);
 
         final response = await request.close().timeout(
           const Duration(seconds: 20),
@@ -453,12 +604,21 @@ class ApiClient {
             ? null
             : _tryDecodeJson(responseText);
 
+        if (authenticated) _checkSession(generation);
+        if (response.statusCode == 401 &&
+            authenticated &&
+            decoded is Map &&
+            decoded['code'] == 'SESSION_REVOKED') {
+          setSession(null);
+          throw ApiException.fromResponse(response.statusCode, decoded);
+        }
         if (response.statusCode == 401 &&
             authenticated &&
             mayRefresh &&
             _session != null &&
             !path.endsWith('/auth/refresh')) {
-          await _refreshSession();
+          if (bearer == _session!.accessToken) await _refreshSession();
+          _checkSession(generation);
           return await _sendJson(
             method,
             path,
@@ -556,6 +716,7 @@ class ApiClient {
 
   Future<void> _performRefresh() async {
     final current = _session;
+    final generation = _sessionGeneration;
     if (current == null) {
       throw const ApiException(
         statusCode: 401,
@@ -564,6 +725,12 @@ class ApiClient {
       );
     }
     try {
+      if (firebase != null) {
+        final renewed = await _firebaseAuth.refresh(current);
+        _checkSession(generation);
+        _publishSession(renewed);
+        return;
+      }
       final json = await _sendJson(
         'POST',
         '/v1/auth/refresh',
@@ -572,10 +739,25 @@ class ApiClient {
         retryable: true,
         mayRefresh: false,
       );
-      setSession(ApiSession.fromRefreshJson(json, current));
+      _checkSession(generation);
+      _publishSession(ApiSession.fromRefreshJson(json, current));
     } on ApiException catch (error) {
-      if (error.code == 'UNAUTHENTICATED') setSession(null);
+      if (generation == _sessionGeneration &&
+          (error.code == 'UNAUTHENTICATED' ||
+              error.code == 'SESSION_REVOKED')) {
+        setSession(null);
+      }
       rethrow;
+    }
+  }
+
+  void _checkSession(int generation) {
+    if (generation != _sessionGeneration) {
+      throw const ApiException(
+        statusCode: 401,
+        code: 'SESSION_CHANGED',
+        message: 'Sesja zmieniła się podczas żądania.',
+      );
     }
   }
 

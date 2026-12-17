@@ -8,8 +8,10 @@ void main() {
     testWidgets('Miara starts and opens every tab at $size', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.35;
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
       await tester.pumpWidget(const MiaraApp());
       expect(find.text('01 / BILANS DNIA'), findsOneWidget);
