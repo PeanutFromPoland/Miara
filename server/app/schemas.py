@@ -198,6 +198,10 @@ class GoogleAuthRequest(APIModel):
     credential: str = Field(min_length=20, max_length=8192)
 
 
+class FirebaseLinkRequest(APIModel):
+    existing_password: str | None = Field(default=None, min_length=1, max_length=256)
+
+
 class ProfileInput(APIModel):
     id: UUID
     daily_kcal_target: int = Field(gt=0, le=10000)

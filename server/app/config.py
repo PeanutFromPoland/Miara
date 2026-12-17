@@ -1,4 +1,6 @@
 from functools import lru_cache
+from os import environ
+import re
 from typing import Literal
 
 from pydantic import model_validator
@@ -25,6 +27,7 @@ class Settings(BaseSettings):
     recipe_source_terms_confirmed: bool = False
     source_content_processing_allowed: bool = False
     google_client_id: str | None = None
+    firebase_project_id: str = ""
 
     @model_validator(mode="after")
     def validate_runtime_configuration(self):
@@ -42,6 +45,10 @@ class Settings(BaseSettings):
             raise ValueError("AI_API_KEY jest wymagany dla dostawcy OpenAI.")
         if self.source_content_processing_allowed and not self.recipe_source_terms_confirmed:
             raise ValueError("Przetwarzanie treści źródła wymaga potwierdzenia jego warunków.")
+        if self.firebase_project_id and not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", self.firebase_project_id):
+            raise ValueError("FIREBASE_PROJECT_ID musi być poprawnym identyfikatorem projektu.")
+        if environ.get("FIREBASE_AUTH_EMULATOR_HOST") and not self.firebase_project_id.startswith("demo-"):
+            raise ValueError("Emulator Firebase wymaga odrębnego projektu demo-.")
         return self
 
 

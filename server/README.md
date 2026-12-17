@@ -42,7 +42,8 @@ oznaczony `model_status: "fallback_template"` i ostrzeżenie
 - `RECIPE_DISCOVERY_API_KEY` — opcjonalny klucz adaptera wyszukiwania.
 - `RECIPE_SOURCE_TERMS_CONFIRMED` — wymagane `true` przed włączeniem dowolnego adaptera AniaGotuje, po potwierdzeniu zakresu użycia.
 - `SOURCE_CONTENT_PROCESSING_ALLOWED` — domyślnie `false`. Zezwala na użycie treści tylko przy potwierdzonej podstawie dla konkretnego kandydata.
-- `GOOGLE_CLIENT_ID` — opcjonalny identyfikator klienta do weryfikacji logowania Google.
+- `GOOGLE_CLIENT_ID` — opcjonalny identyfikator klienta do weryfikacji dotychczasowego logowania Google.
+- `FIREBASE_PROJECT_ID` — opcjonalny identyfikator projektu obsługiwanego przez Firebase Admin SDK. Gdy jest ustawiony, klient przesyła Firebase ID token, a dotychczasowe endpointy sesji są wyłączone. SDK korzysta z Application Default Credentials. Tryb emulatora wymaga osobnego identyfikatora zaczynającego się od `demo-`.
 
 Jeśli nie ustawiono `RECIPE_DISCOVERY_URL`, wbudowany adapter odczytuje sitemapę,
 na bieżąco sprawdza `robots.txt`, respektuje `noindex`, ogranicza częstotliwość
@@ -60,6 +61,7 @@ dopowiadać ilości, konwersji ani wartości żywieniowych. Konwersja do g/ml wy
 
 - Sesje: `POST /v1/auth/register`, `/login`, `/google`, `/refresh`, `/logout`, `GET /v1/me`.
 - Profil: pełny CRUD pod `/v1/profile`.
+- Firebase: `POST /v1/auth/firebase/session` przygotowuje konto i zwraca jego identyfikator. Następne żądania używają aktualnego ID tokenu. Istniejące konto można powiązać przez `POST /v1/auth/firebase/link` po ponownym logowaniu do Firebase i przedstawieniu dotychczasowego hasła lub zgodnego, zweryfikowanego identyfikatora Google. Powiązanie zachowuje identyfikator konta i profil.
 - Przepisy i wyszukiwanie: `/v1/recipe-searches`, `/v1/recipes/{version_id}`,
   warianty, odczyt oszacowania i korekta dopasowania składnika.
 - Plan i dziennik: dzienne odczyty oraz pełny CRUD wpisów pod `/v1/plan` i

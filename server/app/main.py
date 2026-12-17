@@ -25,6 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import get_settings
 from app.ai import ModelUnavailable, extract_recipe, fallback_recipe_template
 from app.db import SessionLocal, get_db
+from app.firebase_identity import FirebaseIdentity, FirebaseTokenError, verify_identity
 from app.models import (
     Account, AccountChange, DailyPlanEntry, DiaryEntry, ExternalIdentity, NutritionGoal, NutritionProfile,
     OperationReceipt, RecipeSource, RecipeVersion, SearchRequest, SessionRecord, now_utc,
@@ -32,7 +33,7 @@ from app.models import (
 from app.nutrition import estimate_recipe, summarize_day
 from app.schemas import (
     AccountResponse, CancelSearchResponse, DailyDiaryResponse, DailyPlanResponse, DiaryEntryInput, DiaryEntryPatch,
-    DiaryEntryResponse, GoogleAuthRequest, LoginRequest, MatchInput, OperationReceiptResponse,
+    DiaryEntryResponse, FirebaseLinkRequest, GoogleAuthRequest, LoginRequest, MatchInput, OperationReceiptResponse,
     PlanEntryInput, PlanEntryPatch, PlanEntryResponse, ProfileInput, ProfilePatch, RecipeVariantInput,
     ErrorResponse, ProfileResponse, RecipeCardResponse, RegisterRequest, SearchCreatedResponse, SearchCriteria,
     SearchResponse, SessionResponse, SyncPageResponse, VersionInput, RefreshRequest,
@@ -187,7 +188,42 @@ def create_session(db: Session, account: Account):
             "token_type": "Bearer"}
 
 
+def require_local_auth():
+    if settings.firebase_project_id:
+        fail(404, "AUTH_MODE", "Dla tego serwera użyj uwierzytelniania Firebase.")
+
+
+def firebase_identity(credentials: HTTPAuthorizationCredentials | None) -> FirebaseIdentity:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        fail(401, "UNAUTHENTICATED", "Wymagane jest zalogowanie.")
+    try:
+        return verify_identity(settings.firebase_project_id, credentials.credentials)
+    except FirebaseTokenError as exc:
+        fail(exc.status, exc.code, str(exc))
+
+
+def firebase_account(db: Session, identity: FirebaseIdentity):
+    return db.scalar(
+        select(Account)
+        .join(ExternalIdentity, ExternalIdentity.account_id == Account.id)
+        .where(ExternalIdentity.provider == "firebase", ExternalIdentity.provider_subject == identity.subject)
+    )
+
+
+def account_out(account: Account):
+    return {"id": account.id, "email": account.email,
+            "created_at": account.created_at.isoformat(), "time_zone": account.time_zone}
+
+
 def get_current_account(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme), db: Session = Depends(get_db)) -> Account:
+    if settings.firebase_project_id:
+        account = firebase_account(db, firebase_identity(credentials))
+        if account is None:
+            fail(403, "ACCOUNT_SETUP_REQUIRED", "Najpierw dokończ konfigurację konta.")
+        if account.status != "active":
+            fail(401, "SESSION_REVOKED", "Sesja została unieważniona.")
+        request.state.account_id = account.id
+        return account
     if credentials is None or credentials.scheme.lower() != "bearer":
         fail(401, "UNAUTHENTICATED", "Wymagane jest zalogowanie.")
     token = credentials.credentials
@@ -361,7 +397,7 @@ def cleanup_expired_searches():
         expire_old_searches(db)
 
 
-@app.post("/v1/auth/register", status_code=201, tags=["auth"], response_model=SessionResponse)
+@app.post("/v1/auth/register", status_code=201, tags=["auth"], response_model=SessionResponse, dependencies=[Depends(require_local_auth)])
 def register(body: RegisterRequest, db: Session = Depends(get_db)) -> SessionResponse:
     if db.scalar(select(Account).where(Account.email == body.email)):
         fail(409, "ACCOUNT_EXISTS", "Konto z tym adresem email już istnieje.")
@@ -372,7 +408,7 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> SessionRes
     return JSONResponse(session_data, status_code=201)
 
 
-@app.post("/v1/auth/login", tags=["auth"], response_model=SessionResponse)
+@app.post("/v1/auth/login", tags=["auth"], response_model=SessionResponse, dependencies=[Depends(require_local_auth)])
 def login(body: LoginRequest, db: Session = Depends(get_db)) -> SessionResponse:
     account = db.scalar(select(Account).where(Account.email == body.email))
     if account is None or account.password_hash is None or not verify_password(body.password, account.password_hash):
@@ -380,7 +416,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> SessionResponse:
     return create_session(db, account)
 
 
-@app.post("/v1/auth/google", tags=["auth"], response_model=SessionResponse)
+@app.post("/v1/auth/google", tags=["auth"], response_model=SessionResponse, dependencies=[Depends(require_local_auth)])
 def google_login(body: GoogleAuthRequest, db: Session = Depends(get_db)) -> SessionResponse:
     if not settings.google_client_id:
         fail(503, "GOOGLE_UNAVAILABLE", "Logowanie Google nie jest skonfigurowane.")
@@ -408,7 +444,7 @@ def google_login(body: GoogleAuthRequest, db: Session = Depends(get_db)) -> Sess
     return create_session(db, account)
 
 
-@app.post("/v1/auth/refresh", tags=["auth"], response_model=SessionResponse)
+@app.post("/v1/auth/refresh", tags=["auth"], response_model=SessionResponse, dependencies=[Depends(require_local_auth)])
 def refresh(body: RefreshRequest, db: Session = Depends(get_db)) -> SessionResponse:
     record = db.scalar(select(SessionRecord).where(SessionRecord.refresh_token_hash == hash_token(body.refresh_token)))
     if record is None or record.revoked_at is not None:
@@ -425,7 +461,7 @@ def refresh(body: RefreshRequest, db: Session = Depends(get_db)) -> SessionRespo
             "refresh_token": rotated, "refresh_expires_at": None, "token_type": "Bearer"}
 
 
-@app.post("/v1/auth/logout", status_code=204, tags=["auth"])
+@app.post("/v1/auth/logout", status_code=204, tags=["auth"], dependencies=[Depends(require_local_auth)])
 def logout(account: Account = Depends(get_current_account), credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme), db: Session = Depends(get_db)):
     token = credentials.credentials
     payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
@@ -436,9 +472,80 @@ def logout(account: Account = Depends(get_current_account), credentials: HTTPAut
     return Response(status_code=204)
 
 
+@app.post("/v1/auth/firebase/session", tags=["auth"], response_model=AccountResponse)
+def open_firebase_session(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
+    if not settings.firebase_project_id:
+        fail(404, "AUTH_MODE", "Firebase nie jest skonfigurowany dla tego serwera.")
+    identity = firebase_identity(credentials)
+    account = firebase_account(db, identity)
+    if account is None:
+        if db.scalar(select(Account.id).where(Account.email == identity.email)):
+            fail(409, "ACCOUNT_LINK_REQUIRED", "Potwierdź dostęp do dotychczasowego konta przed połączeniem.")
+        try:
+            account = Account(email=identity.email)
+            db.add(account)
+            db.flush()
+            db.add(ExternalIdentity(account_id=account.id, provider="firebase", provider_subject=identity.subject))
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            account = firebase_account(db, identity)
+            if account is None:
+                if db.scalar(select(Account.id).where(Account.email == identity.email)):
+                    fail(409, "ACCOUNT_LINK_REQUIRED", "Potwierdź dostęp do dotychczasowego konta przed połączeniem.")
+                raise
+    if account.status != "active":
+        fail(401, "SESSION_REVOKED", "Sesja została unieważniona.")
+    return account_out(account)
+
+
 @app.get("/v1/me", tags=["auth"], response_model=AccountResponse)
 def me(account: Account = Depends(get_current_account)) -> AccountResponse:
-    return {"id": account.id, "email": account.email, "created_at": account.created_at.isoformat(), "time_zone": account.time_zone}
+    return account_out(account)
+
+
+@app.post("/v1/auth/firebase/link", tags=["auth"], response_model=AccountResponse)
+def link_firebase_account(
+    body: FirebaseLinkRequest,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
+    if not settings.firebase_project_id:
+        fail(404, "AUTH_MODE", "Firebase nie jest skonfigurowany dla tego serwera.")
+    identity = firebase_identity(credentials)
+    now = now_utc().timestamp()
+    if not isinstance(identity.auth_time, int) or not now - 300 <= identity.auth_time <= now + 5:
+        fail(403, "RECENT_AUTH_REQUIRED", "Zaloguj się ponownie w Firebase, aby połączyć konta.")
+
+    account = db.scalar(select(Account).where(Account.email == identity.email).with_for_update())
+    if account is None or account.status != "active":
+        fail(403, "ACCOUNT_PROOF_REQUIRED", "Potwierdź dostęp do dotychczasowego konta.")
+    linked = firebase_account(db, identity)
+    if linked is not None:
+        if linked.id != account.id:
+            fail(409, "ACCOUNT_LINK_CONFLICT", "Tożsamość Firebase jest już powiązana.")
+        return account_out(linked)
+
+    if body.existing_password is not None:
+        proves_access = bool(account.password_hash and verify_password(body.existing_password, account.password_hash))
+    else:
+        proves_access = identity.google_subject is not None and db.scalar(select(ExternalIdentity.id).where(
+            ExternalIdentity.account_id == account.id, ExternalIdentity.provider == "google",
+            ExternalIdentity.provider_subject == identity.google_subject,
+        )) is not None
+    if not proves_access:
+        fail(403, "ACCOUNT_PROOF_REQUIRED", "Potwierdź dostęp do dotychczasowego konta.")
+    if db.scalar(select(ExternalIdentity.id).where(
+        ExternalIdentity.account_id == account.id, ExternalIdentity.provider == "firebase",
+    )) is not None:
+        fail(409, "ACCOUNT_LINK_CONFLICT", "Konto jest już powiązane z tożsamością Firebase.")
+
+    db.add(ExternalIdentity(account_id=account.id, provider="firebase", provider_subject=identity.subject))
+    db.commit()
+    return account_out(account)
 
 
 @app.post("/v1/profile", status_code=201, tags=["profile"], response_model=ProfileResponse)
