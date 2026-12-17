@@ -1,0 +1,4 @@
+services:
+  server:
+    environment:
+      FIREBASE_AUTH_EMULATOR_HOST: ${MIARA_FIREBASE_EMULATOR_HOST:-host.docker.internal:19099}
