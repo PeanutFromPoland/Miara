@@ -5319,26 +5319,47 @@
             "$ref": "#/components/schemas/UUID"
           },
           "resource_type": {
-            "type": "string",
-            "enum": [
-              "profile",
-              "plan_entry",
-              "diary_entry",
-              "recipe_search",
-              "recipe_variant",
-              "food_match"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "profile",
+                  "plan_entry",
+                  "diary_entry",
+                  "recipe_search",
+                  "recipe_variant",
+                  "food_match"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "resource_id": {
-            "$ref": "#/components/schemas/UUID"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "action": {
-            "type": "string",
-            "enum": [
-              "create",
-              "update",
-              "delete",
-              "cancel"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "create",
+                  "update",
+                  "delete",
+                  "cancel"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "result_version": {
@@ -5364,7 +5385,8 @@
           "result_version",
           "applied_at"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Potwierdzenie zapisu. Dla operacji sprzed dziennika część pól zasobu może być nieznana."
       },
       "FieldError": {
         "type": "object",
@@ -6420,7 +6442,14 @@
             "minimum": 1
           },
           "resource": {
-            "$ref": "#/components/schemas/Profile"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Profile"
+              },
+              {
+                "$ref": "#/components/schemas/SyncedProfileResource"
+              }
+            ]
           }
         },
         "required": [
@@ -6451,7 +6480,14 @@
             "minimum": 1
           },
           "resource": {
-            "$ref": "#/components/schemas/PlanEntry"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanEntry"
+              },
+              {
+                "$ref": "#/components/schemas/SyncedPlanResource"
+              }
+            ]
           }
         },
         "required": [
@@ -6482,7 +6518,14 @@
             "minimum": 1
           },
           "resource": {
-            "$ref": "#/components/schemas/DiaryEntry"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DiaryEntry"
+              },
+              {
+                "$ref": "#/components/schemas/SyncedDiaryResource"
+              }
+            ]
           }
         },
         "required": [
@@ -6539,6 +6582,9 @@
           },
           {
             "$ref": "#/components/schemas/DiaryChange"
+          },
+          {
+            "$ref": "#/components/schemas/NutritionGoalChange"
           },
           {
             "$ref": "#/components/schemas/DeletedChange"
@@ -6688,6 +6734,356 @@
             }
           }
         ]
+      },
+      "SyncedProfileResource": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "daily_kcal_target": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMinimum": 0
+          },
+          "protein_g_target": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "carbohydrate_g_target": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fat_g_target": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meals_per_day": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preferences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "excluded_products": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "allergens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "daily_kcal_target",
+          "protein_g_target",
+          "carbohydrate_g_target",
+          "fat_g_target",
+          "meals_per_day",
+          "preferences",
+          "excluded_products",
+          "version",
+          "created_at",
+          "updated_at",
+          "allergens"
+        ],
+        "additionalProperties": false
+      },
+      "SyncedPlanResource": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "date": {
+            "$ref": "#/components/schemas/LocalDate"
+          },
+          "recipe_version_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "servings": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "estimate_snapshot": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "date",
+          "recipe_version_id",
+          "servings",
+          "estimate_snapshot",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      },
+      "SyncedDiaryResource": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "date": {
+            "$ref": "#/components/schemas/LocalDate"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "manual",
+              "label"
+            ]
+          },
+          "plan_entry_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipe_version_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nutrition_snapshot": {
+            "type": "object"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "date",
+          "origin",
+          "plan_entry_id",
+          "recipe_version_id",
+          "name",
+          "quantity",
+          "unit",
+          "nutrition_snapshot",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      },
+      "NutritionGoalChange": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "upsert"
+          },
+          "resource_type": {
+            "type": "string",
+            "const": "nutrition_goal"
+          },
+          "resource_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "resource": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/UUID"
+              },
+              "effective_from": {
+                "$ref": "#/components/schemas/LocalDate"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "daily_kcal_target": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "protein_g_target": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "carbohydrate_g_target": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fat_g_target": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "effective_from",
+              "version",
+              "daily_kcal_target",
+              "protein_g_target",
+              "carbohydrate_g_target",
+              "fat_g_target"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "action",
+          "resource_type",
+          "resource_id",
+          "version",
+          "resource"
+        ],
+        "additionalProperties": false
       }
     },
     "parameters": {
@@ -9042,6 +9438,24 @@
           "message": "Nieoczekiwany błąd; bez szczegółów technicznych.",
           "details": null,
           "request_id": "example-request-1"
+        }
+      },
+      "NutritionGoalChange": {
+        "summary": "Odczyt celu z lokalnego dnia zmiany.",
+        "value": {
+          "action": "upsert",
+          "resource_type": "nutrition_goal",
+          "resource_id": "00000000-0000-4000-8000-000000000055",
+          "version": 2,
+          "resource": {
+            "id": "00000000-0000-4000-8000-000000000055",
+            "effective_from": "2026-11-30",
+            "version": 2,
+            "daily_kcal_target": 2200,
+            "protein_g_target": 0,
+            "carbohydrate_g_target": null,
+            "fat_g_target": null
+          }
         }
       }
     }

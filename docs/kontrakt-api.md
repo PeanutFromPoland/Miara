@@ -1,10 +1,51 @@
 # Kontrakt API aplikacji — ustalenia MVP
 
-> Status: zasady i zachowanie przyjęte 13 listopada 2026 r. w [rozmowie decyzyjnej](ustalenia-api-i-stany.md). Dotyczy własnego serwera Python/FastAPI i klienta Flutter Android. Serwer nie istnieje jeszcze w repozytorium, a prototyp działa bez API. Poniższy kontrakt jest projektem do implementacji; maszynową specyfikację OpenAPI i testy zgodności należy przygotować w T-05. Nazwy pól i techniczne reguły poniżej konkretyzują przyjęte decyzje.
+> Status: zasady i zachowanie przyjęte 13 listopada 2026 r. w [rozmowie decyzyjnej](ustalenia-api-i-stany.md). Dotyczy własnego serwera Python/FastAPI i klienta Flutter Android. Poniższy opis i [projektowe OpenAPI](api/openapi.json) przedstawiają docelowy zakres. Bieżący schemat uruchomionego FastAPI jest dostępny pod lokalnym `/openapi.json`. T-05 uzgadnia te dwa schematy z modelem danych i klientem.
+
+## Indeks operacji OpenAPI
+
+Indeks opisuje zakres specyfikacji projektowej. Bieżące operacje wystawione przez FastAPI można sprawdzić w lokalnym `/openapi.json`.
+
+| Metoda | Ścieżka | Operacja |
+| --- | --- | --- |
+| `GET` | `/v1/capabilities` | Dostępne funkcje i parametry klienta |
+| `POST` | `/v1/auth/register` | Rejestracja konta |
+| `POST` | `/v1/auth/login` | Logowanie hasłem |
+| `POST` | `/v1/auth/google` | Logowanie zweryfikowanym credential Google |
+| `POST` | `/v1/auth/refresh` | Odnowienie dostępu do trwałej sesji |
+| `POST` | `/v1/auth/logout` | Odwołanie bieżącej sesji |
+| `GET` | `/v1/me` | Odczyt własnego konta |
+| `POST` | `/v1/profile` | Utworzenie własnego profilu |
+| `GET` | `/v1/profile` | Odczyt bieżącego własnego profilu |
+| `PATCH` | `/v1/profile` | Aktualizacja własnego profilu |
+| `DELETE` | `/v1/profile` | Usunięcie własnego profilu |
+| `POST` | `/v1/recipe-searches` | Uruchomienie zadania wyszukiwania przepisów |
+| `GET` | `/v1/recipe-searches/{id}` | Odczyt stanu i strony wyników |
+| `POST` | `/v1/recipe-searches/{id}/cancel` | Żądanie anulowania wyszukiwania |
+| `GET` | `/v1/recipes/{version_id}` | Odczyt wersji przepisu |
+| `POST` | `/v1/recipes/{version_id}/variants` | Utworzenie prywatnej wersji przepisu |
+| `GET` | `/v1/recipes/{version_id}/estimate` | Odczyt ostatniego dostępnego szacunku |
+| `GET` | `/v1/estimates/{estimate_id}` | Odczyt konkretnego niemutowalnego szacunku |
+| `GET` | `/v1/food-products` | Wyszukanie kandydatów produktów przez własny serwer |
+| `GET` | `/v1/recipes/{version_id}/ingredients/{ingredient_id}/matches` | Odczyt kandydatów dopasowania składnika |
+| `PATCH` | `/v1/recipes/{version_id}/ingredients/{ingredient_id}/match` | Wybór produktu i utworzenie nowego szacunku |
+| `GET` | `/v1/plan` | Odczyt dnia: plan |
+| `POST` | `/v1/plan/entries` | Utworzenie wpisu |
+| `GET` | `/v1/plan/entries/{id}` | Odczyt konkretnego wpisu |
+| `PATCH` | `/v1/plan/entries/{id}` | Aktualizacja wpisu |
+| `DELETE` | `/v1/plan/entries/{id}` | Usunięcie wpisu |
+| `GET` | `/v1/diary` | Odczyt dnia: dziennik |
+| `POST` | `/v1/diary/entries` | Utworzenie wpisu |
+| `GET` | `/v1/diary/entries/{id}` | Odczyt konkretnego wpisu |
+| `PATCH` | `/v1/diary/entries/{id}` | Aktualizacja wpisu |
+| `DELETE` | `/v1/diary/entries/{id}` | Usunięcie wpisu |
+| `GET` | `/v1/operations/{operation_id}` | Sprawdzenie zastosowania własnej operacji |
+| `GET` | `/v1/sync/changes` | Migawka początkowa lub przyrost zmian konta |
+| `POST` | `/v1/labels/parse` | Opcjonalny OCR etykiety po stronie serwera |
 
 ## Reguły wspólne
 
-- Transport: HTTPS; JSON UTF-8 dla danych strukturalnych. Daty zdarzeń w ISO 8601 UTC, dni planu i dziennika jako `YYYY-MM-DD` w strefie konta.
+- Transport używa JSON UTF-8. Lokalnie API działa po HTTP na pętli zwrotnej hosta i w emulatorze Androida. Daty zdarzeń są w ISO 8601 UTC, a dni planu i dziennika w formacie `YYYY-MM-DD` w strefie konta.
 - Żądania prywatne: `Authorization: Bearer <token>`. Serwer pobiera `account_id` z sesji, nigdy z pola klienta. Brak lub nieważny token: `401`; cudzy zasób: `404`, bez ujawniania jego istnienia.
 - Aktualizacja i usunięcie zawierają całkowitą `version` ostatniej potwierdzonej wersji; konflikt daje `409 VERSION_CONFLICT`. Pominięte pole `PATCH` pozostaje bez zmiany; jawne `null` usuwa wartość tylko w polach dopuszczających brak.
 - Mutacje używają `Idempotency-Key` równego niezmiennemu UUID operacji. Klucz jest związany z kontem, metodą, ścieżką i treścią żądania. Odpowiedź utracona po zapisie nie uzasadnia nowego klucza. Inna treść z tym samym kluczem daje `409 IDEMPOTENCY_CONFLICT`.
@@ -155,8 +196,11 @@ Cache obejmuje profil, pobrane wpisy planu/dziennika, ostatnie wyniki i otwarte 
 | `VERSION_CONFLICT` | Dane zmieniły się na serwerze | Pobrać aktualne dane i rozstrzygnąć konflikt |
 | `IDEMPOTENCY_CONFLICT` | Identyfikator operacji użyty z inną treścią | Zatrzymać operację; nie nadpisywać ani nie ponawiać automatycznie |
 | `RATE_LIMITED` | Limit żądań (`429`) | Uwzględnić `Retry-After` i zachować dane |
+| `SEARCH_QUEUE_FULL` | Cztery przyjęte wyszukiwania są jeszcze aktywne (`429`) | Zachować kryteria i umożliwić ponowienie po `Retry-After` |
 | `SEARCH_TIMEOUT` | Zadanie przekroczyło 5 minut | Pokazać błąd albo ostrzeżenie wraz z dostępnymi wynikami |
-| `SEARCH_EXPIRED` | Zakończone zadanie usunięte po retencji (`410`) | Pokazać wygaśnięcie historii; umożliwić nowe wyszukiwanie |
+| `SEARCH_EXPIRED` | Zakończone zadanie usunięte po retencji (`410`) | Pokazać wygaśnięcie historii i umożliwić nowe wyszukiwanie |
+| `SYNC_CURSOR_EXPIRED` | Kursor synchronizacji przekroczył 30 dni (`410`) | Pobrać nową migawkę i uzgodnić oczekujące operacje |
+| `RESOURCE_DELETED` | Identyfikator zapisanej operacji dotyczy usuniętego zasobu (`409`) | Odczytać potwierdzenie i powiązany znacznik usunięcia |
 | `SOURCE_UNAVAILABLE` | Strona przepisu niedostępna lub niedozwolona | Pokazać ograniczenie i inne wyniki |
 | `NUTRITION_UNAVAILABLE` | API żywieniowe nie odpowiada | Zachować brak danych, pozwolić ponowić |
 | `MODEL_UNAVAILABLE` | Skonfigurowany dostawca modelu nie odpowiada | Pokazać błąd bez automatycznej zmiany dostawcy |

@@ -2,15 +2,17 @@
 
 ## 1. Punkt wyjścia i cel
 
-Miara ma być mobilną aplikacją wspierającą planowanie posiłków i prowadzenie dziennika, zgodnie z [wymaganiami funkcjonalnymi](wymagania_funkcjonalne_i_przypadki_uzycia.md). Wersja MVP obejmuje RF-M01–RF-M21. Funkcje RF-R01–RF-R05 pozostają w backlogu rozwoju po odbiorze MVP. Wyniki żywieniowe są **szacunkami**, a brak danych musi pozostać widoczny.
+Miara ma być mobilną aplikacją wspierającą planowanie posiłków i prowadzenie dziennika, zgodnie z [wymaganiami funkcjonalnymi](wymagania_funkcjonalne_i_przypadki_uzycia.md). Wersja MVP obejmuje RF-M01–RF-M22. Funkcje RF-R01–RF-R05 pozostają w backlogu rozwoju po odbiorze MVP. Wyniki żywieniowe są **szacunkami**, a brak danych musi pozostać widoczny.
 
-Stan repozytorium w dniu utworzenia planu: `app/` zawiera wygenerowany projekt Flutter z ekranem licznika i testem licznika; nie ma implementacji domenowej, serwera ani CI. `docs/prototyp-ui/` zawiera lokalny prototyp HTML/JS z danymi demonstracyjnymi. Zdalne repozytorium GitHub `origin` jest skonfigurowane, lecz bieżący Git śledzi tylko główny `README.md`; `app/` i `docs/` widnieją jako nieśledzone. Decyzją T-01 (2026-11-09) wybrano Python/FastAPI, PostgreSQL, wdrożenie on-premise oraz Androida jako platformę mobilną MVP. AniaGotuje.pl wybrano jako podstawowe źródło przepisów w ADR-012 (2026-11-13); warunki jego produkcyjnego użycia i wybór zewnętrznej bazy żywieniowej pozostają do rozstrzygnięcia.
+Stan na 29 listopada 2026: repozytorium zawiera klienta Flutter, backend FastAPI, migrację startową, kontenery/CI i część testów. Nie oznacza to odbioru funkcji. Profil, plan i dziennik klienta wymagają podłączenia rzeczywistych danych; modele, kontrakt i implementacja mają rozbieżności do usunięcia. Właściciel pracuje na emulatorze Androida, z FastAPI/PostgreSQL lokalnie i skalą do 10 użytkowników (ADR-026). Po próbie z 30 listopada wybrano Open Food Facts i USDA FoodData Central SR Legacy jako źródła żywieniowe. AniaGotuje pozostaje wybranym źródłem przepisów i wymaga potwierdzenia warunków automatycznego użycia.
 
 13 listopada 2026 przyjęto [ustalenia API i stanów klienta](ustalenia-api-i-stany.md): stały JSON po walidacji narzędzia LLM, asynchroniczne wyszukiwanie z limitem 5 minut, trwałą sesję bez automatycznego wylogowania, CRUD offline z kolejką, ręczny wybór przy konflikcie i zachowanie danych w UI. Zasady odblokowują projektowanie modeli i klienta na atrapach; nie zastępują uruchomienia serwera, migracji i testów. Zakres T-23 obejmuje teraz zapisy offline, a nie tylko odczyt cache.
 
 16 listopada 2026 przyjęto kolejność **model danych → przegląd → formaty komunikacji → OpenAPI** (ADR-014). Pierwszym produktem T-05 jest [wstępny model v0.1](model-danych.md) z typami, relacjami, migawkami i regułami offline. Wersje usług i wybór bazy żywieniowej nie blokują przygotowania tego szkicu; zostaną uwzględnione przy projekcie fizycznym i adapterach. OpenAPI opracowujemy na podstawie przejrzanego modelu.
 
 Po poleceniu przejścia do kontraktu przygotowano [OpenAPI v0.1.0](api/openapi.json) i [opis jego reguł](kontrakt-api.md) (ADR-015). [Walidacja](api/README.md) sprawdza specyfikację i przykłady; migracje, implementacja serwera oraz testy rzeczywistego przepływu nadal należą do dalszej realizacji T-05 i zależnych zadań.
+
+29 listopada 2026 przyjęto ADR-016–026: zachowanie kont przy Firebase, doprecyzowanie offline, lokalne OCR, rachunek, wykluczenia, historyczne cele i retencję. [Ustalenia](ustalenia-api-i-stany.md) są podstawą zadań; nie oznaczają wykonania migracji lub testów. Wymaganie RF-M22 obejmuje usuwanie całego konta.
 
 ## 2. Produkty pracy
 
@@ -39,18 +41,22 @@ W bramkach G2 i G3 wynikiem może być również stwierdzenie, że kandydat nie 
 
 ## 4. Sekwencja iteracji
 
-Iteracje wyznaczają kolejność zależności, a nie deklarację czasu. Zespół przypisuje terminy dopiero po oszacowaniu zadań i dostępności osób. Każda iteracja kończy się krótkim pokazem oraz przejściem odpowiednich checklist.
+Aktualna kolejka znajduje się w [backlogu wykonawczym](backlog-mvp.md): 34 karty z zachowanymi ID T-01–T-26 i nowymi T-27–T-34. Kolejność wynika z zależności kart, a nie z samych numerów.
 
-| Iteracja | Zadania z [backlogu](backlog-mvp.md) | Działający przyrost i bramka wyjścia |
+| Etap | Zadania | Wynik |
 | --- | --- | --- |
-| 0. Ustalenia | T-01–T-06 | Zamknięte G1–G4, kontrakt API i model danych, repozytorium obejmuje kod/dokumenty, CI uruchamia testy szablonu. G1 ma wybrane technologie i platformę; szczegóły uruchomienia on-premise są udokumentowane. |
-| 1. Konto i profil | T-07–T-11 | Konfiguracja modelu AI, rejestracja/logowanie, profil z trwałym CRUD, połączony klient Flutter. Test izolacji kont i błędów sesji. G5 zamknięta. |
-| 2. Przepisy i liczby | T-12–T-18 | Pobranie dozwolonego przepisu, ekstrakcja, dopasowanie składników, szacunek i ekran z pochodzeniem oraz brakami. Weryfikacja na próbkach z G2/G3. |
-| 3. Plan i dziennik | T-19–T-21 | Trwały plan i niezależny dziennik z sumami i pełnym CRUD. Przejście kluczowego przepływu użytkownika. |
-| 4. Aparat i synchronizacja | T-22–T-23 | Potwierdzanie OCR przed zapisem, ręczne wprowadzenie, odczyt cache offline i czyszczenie danych po wylogowaniu. |
-| 5. Odbiór | T-24–T-26 | Pełny zestaw testów, pomiar zasobów, powtarzalne wdrożenie i demonstracja RF-M01–RF-M21. |
+| A. Fundamenty i kontrakt | T-01, T-02, T-03, T-04, T-05, T-06 | Środowisko, źródła i dane żywieniowe, techniczne reguły kont/synchronizacji, zgodne modele/API oraz weryfikacja istniejących kontenerów/CI. |
+| B. Stan, tożsamość i trwałość | T-08, T-09, T-10, T-11, T-23, T-27, T-28, T-29, T-32 | Globalny stan i repozytoria, Firebase, profil i cele, bezpieczny backup/migracja kont, lokalna baza/outbox i protokół zmian serwera. |
+| C. Przepisy i liczby | T-07, T-12, T-13, T-14, T-15, T-16, T-17, T-18 | Adaptery źródeł i produktów, kalkulator, ekstrakcja, wykluczenia, grupy wyników i detale przepisu. |
+| D. Rzeczywiste dane i synchronizacja | T-19, T-20, T-21, T-30 | Trwały plan/dziennik, podłączone widoki i synchronizacja foreground z kontrolą konfliktów. |
+| E. OCR i usuwanie | T-22, T-31, T-33 | Pierwszy odczyt offline, aparat/galeria, trwały szkic bez obrazu i zakończony proces usuwania konta. |
+| F. Odbiór i wydanie | T-24, T-25, T-26, T-34 | Dowody RF-M01–RF-M22, obciążenie do 10 kont, przyjęte zachowanie zajętego modelu i lokalny artefakt demonstracyjny. |
 
-Prace nad klientem i serwerem w ramach iteracji mogą iść równolegle po ustaleniu kontraktu. Testy jednostkowe i integracyjne powstają wraz z funkcją; T-24 scala je i zamyka luki pokrycia, a nie odkłada testowanie na koniec.
+Niezależnie można rozpocząć T-01, T-02 i T-03. T-04/T-05 odblokowują kontrakt i globalny stan T-27, a T-06 korzysta z istniejącej konteneryzacji oraz CI. Backup T-32 i próba odtworzenia poprzedzają zmianę istniejących kont T-28.
+
+30 listopada 2026 właściciel potwierdził lokalny dostęp do backendu. T-26 obejmuje uruchomienie na komputerze dewelopera i emulatorze Androida. Właściciel wybrał krótką kolejkę wyszukiwania z widocznym czasem oczekiwania. Do ustalenia pozostaje termin demonstracji.
+
+Prace na atrapach mogą ruszać po ustaleniu granicy modułu. Testy jednostkowe i integracyjne powstają wraz z funkcją; T-24 scala dowody i zamyka luki, zamiast odkładać testowanie na koniec.
 
 ## 5. Przepływ pojedynczego zadania
 
@@ -85,11 +91,11 @@ Szczególne reguły domenowe:
 | Strony z przepisami nie pozwalają na automatyczny odczyt lub zmieniają strukturę | Błędy ekstrakcji na próbkach, ograniczenia warunków użycia | Zmienić źródło w G2, ograniczyć obsługiwany zbiór stron, utrzymywać fixture i pokazywać brak wyniku. |
 | API żywieniowe ma słabe dopasowanie polskich produktów | Wysoki odsetek ręcznych korekt | Zmienić dostawcę w G3 lub wymagać zatwierdzenia dopasowania; nie wypełniać luk zgadywaniem. |
 | Model językowy zwraca niepełne lub niezgodne struktury | Błędy walidacji odpowiedzi | Walidować strukturę, nie używać modelu do rachunków, zachować ślad źródłowy. |
-| Zakres MVP jest zbyt duży na dostępny czas | Nieprzechodzące bramki lub rosnące zależności | Najpierw ukończyć przekrój: konto → przepis → szacunek → plan → dziennik; zakres rozwoju pozostawić po odbiorze MVP. Nie oznaczać RF-M01–M21 jako spełnionych bez implementacji. |
+| Zakres MVP jest zbyt duży na dostępny czas | Nieprzechodzące bramki lub rosnące zależności | Najpierw ukończyć przekrój: konto → przepis → szacunek → plan → dziennik; zakres rozwoju pozostawić po odbiorze MVP. Nie oznaczać RF-M01–M22 jako spełnionych bez implementacji. |
 | Prywatność i synchronizacja kont | Dane poprzedniego konta widoczne po wylogowaniu | Test izolacji, czyszczenia cache i odmowy dostępu w każdej iteracji. |
 
 Zmiana decyzji projektowej wymaga aktualizacji ADR, kontraktu, dotkniętych zadań i testów. Każde RF ma być powiązane z zadaniem oraz scenariuszem testowym; mapę utrzymuje dokument śladowania.
 
 ## 8. Warunki wydania MVP
 
-MVP jest gotowe do demonstracji, gdy RF-M01–RF-M21 mają działającą implementację i dowód odbioru, CI jest zielone na aktualnym kodzie, baza przechodzi migracje od zera, da się uruchomić aplikację według instrukcji, a checklisty testów jednostkowych, integracyjnych i odbioru są podpisane wynikiem. Ograniczenia danych źródłowych i znane błędy są opisane. Funkcje rozwojowe nie są warunkiem wydania MVP.
+MVP jest gotowe do demonstracji, gdy RF-M01–RF-M22 mają działającą implementację i dowód odbioru, CI jest zielone na aktualnym kodzie, baza przechodzi migracje od zera, da się uruchomić aplikację według instrukcji, a checklisty testów jednostkowych, integracyjnych i odbioru są podpisane wynikiem. Ograniczenia danych źródłowych i znane błędy są opisane. Funkcje rozwojowe nie są warunkiem wydania MVP.

@@ -4,7 +4,7 @@ Wersja dokumentu: **0.1.0**, 16 listopada 2026. Podstawa: [model v0.1](../model-
 
 | Plik | Rola |
 | --- | --- |
-| [openapi.json](openapi.json) | Specyfikacja OpenAPI 3.1.0: 34 operacje, 75 schematów i 79 przykładów. |
+| [openapi.json](openapi.json) | Specyfikacja OpenAPI 3.1.0: 34 operacje, 79 schematów i 80 przykładów. |
 | [contract-cases.json](contract-cases.json) | 50 pozytywnych i negatywnych przypadków formatów danych. |
 | [test_openapi.py](../../tests/contracts/test_openapi.py) | Walidacja standardu, odwołań, przykładów i przypadków. |
 | [requirements.txt](../../tests/contracts/requirements.txt) | Przypięte zależności walidatora, osobne od zależności aplikacji. |

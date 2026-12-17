@@ -19,7 +19,7 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 | OpenAI API lub LM Studio | Wybrany dostawca modelu wykonuje zadania agenta AI wymagające modelu językowego. |
 | Publiczne strony z przepisami | Dostarczają przepisów dostępnych bez płatnego planu API. |
 | Zewnętrzna baza żywieniowa/API | Dostarcza wartości odżywczych produktów użytych w obliczeniach. |
-| System operacyjny telefonu | Udostępnia aparat do odczytu etykiet produktów. |
+| System operacyjny telefonu | Udostępnia aparat oraz wybór zdjęcia z telefonu do odczytu etykiet produktów. |
 | Własny serwer i baza danych | Przechowują konta, profile, plany i dzienniki oraz wykonują operacje CRUD. |
 | Google | Opcjonalny dostawca logowania. |
 
@@ -33,10 +33,11 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 
 | ID | Wymaganie | Kryterium spełnienia |
 | --- | --- | --- |
-| RF-M01 | Użytkownik może założyć konto i zalogować się hasłem albo przez Google. | Po poprawnym logowaniu widzi tylko własne dane; nieudane logowanie nie udostępnia profilu. |
-| RF-M02 | Serwer uwierzytelnia żądania tokenem sesji; dostęp odnawia się automatycznie bez wymuszonego wylogowania po czasie, a użytkownik może wylogować się ręcznie. | Żądanie bez ważnego tokenu jest odrzucane, ale jego zwykłe wygaśnięcie uruchamia odnowienie. Brak sieci nie wylogowuje. Ręczne wylogowanie usuwa tokeny i dane konta; przy niewysłanych zmianach najpierw wymaga wyboru synchronizacji, powrotu lub ich usunięcia. |
-| RF-M03 | Użytkownik może utworzyć, odczytać, edytować i usunąć profil żywieniowy. | Profil przechowuje co najmniej dzienny cel kcal, opcjonalne cele białka, węglowodanów i tłuszczu, liczbę posiłków, preferencje, produkty wykluczone i zadeklarowane alergeny; zmiany są trwałe. |
+| RF-M01 | Użytkownik może założyć konto i zalogować się hasłem albo przez Google, z użyciem Firebase Authentication. Przejście na Firebase zachowuje istniejące konta i ich dane (ADR-016). | Nowa rejestracja emailem i hasłem wymaga potwierdzenia emaila przed dostępem do funkcji. Po poprawnym logowaniu użytkownik widzi tylko własne dane; nieudane logowanie nie udostępnia profilu. Połączenie Google z istniejącym kontem wymaga potwierdzenia dostępu do tego konta i zachowuje przypisane dane. |
+| RF-M02 | Serwer uwierzytelnia żądania tokenem sesji; dostęp odnawia się automatycznie bez wymuszonego wylogowania po czasie, a użytkownik może wylogować się ręcznie. | Żądanie bez ważnego tokenu jest odrzucane, ale jego zwykłe wygaśnięcie uruchamia odnowienie. Brak sieci nie wylogowuje. Po potwierdzonym odwołaniu sesji dostęp do danych i synchronizacja są zablokowane do ponownego zalogowania, bez usuwania danych i niewysłanych zmian (ADR-018). Ręczne wylogowanie usuwa tokeny i dane konta; przy niewysłanych zmianach najpierw wymaga wyboru synchronizacji, powrotu lub ich usunięcia. |
+| RF-M03 | Użytkownik może utworzyć, odczytać, edytować i usunąć profil żywieniowy. | Profil przechowuje co najmniej dzienny cel kcal, opcjonalne cele białka, węglowodanów i tłuszczu, liczbę posiłków, preferencje, produkty wykluczone i zadeklarowane alergeny; zmiany są trwałe. Wcześniejsze dni zachowują ówczesny cel, a nowy obowiązuje od dnia zmiany, także gdy zmiana powstała offline i została zsynchronizowana później (ADR-024). |
 | RF-M04 | Użytkownik może określić kryteria wyszukiwania niezależnie od profilu. | Może podać nazwę dania, maksymalny czas, liczbę składników oraz zakres kcal i makroskładników na porcję; niewypełnione kryteria nie ograniczają wyników. |
+| RF-M22 | Użytkownik może samodzielnie zażądać w aplikacji trwałego usunięcia konta wraz z profilem, planami i dziennikiem (ADR-017–018). | Usunięcie obejmuje tożsamość Firebase i powiązane dane konta we własnym backendzie. Wymaga połączenia z serwerem; żądanie nie trafia do kolejki offline. Usunięcie samego profilu lub wylogowanie nie spełnia wymagania; częściowa awaria nie jest przedstawiana jako zakończone usunięcie. Szczegóły potwierdzenia tożsamości, przebiegu usuwania i retencji pozostają do ustalenia. |
 
 ### 3.2. Wyszukiwanie i przygotowanie przepisów
 
@@ -44,7 +45,7 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 | --- | --- | --- |
 | RF-M05 | Agent wyszukuje publicznie dostępne strony z przepisami według kryteriów użytkownika. | Propozycje pochodzą ze stron dostępnych bez płatnej subskrypcji; agent usuwa duplikaty i dla każdej propozycji zachowuje tytuł, adres źródła i datę odczytu. |
 | RF-M06 | Agent wyodrębnia z przepisu liczbę porcji, składniki, ilości, jednostki i dostępne informacje o czasie wykonania. | Brakujące lub niejednoznaczne pola są oznaczone; agent nie wymyśla ilości i nie traktuje braków jako wartości zerowych. |
-| RF-M07 | Agent normalizuje nazwy składników i jednostki do postaci potrzebnej do obliczeń. | Konwersja do gramów lub mililitrów ma jawną podstawę; składnik bez określonej ilości pozostaje nieoszacowany, dopóki użytkownik go nie uzupełni. |
+| RF-M07 | Agent normalizuje nazwy składników i jednostki do postaci potrzebnej do obliczeń. | Konwersja do gramów lub mililitrów ma jawną podstawę. Sztuki, łyżki i szklanki przeliczamy tylko przy zweryfikowanym przeliczniku dla konkretnego składnika; pozostałe ilości użytkownik uzupełnia w g/ml. Brak ilości lub przelicznika pozostaje nieoszacowany do uzupełnienia (ADR-023). |
 | RF-M08 | Agent może zaproponować zamianę lub zmianę ilości składnika zgodną z preferencjami użytkownika. | Propozycja wskazuje, co zmieniono; wartości odżywcze nowej wersji są przeliczane, a użytkownik zatwierdza ją przed dodaniem do planu. |
 | RF-M09 | Aplikacja pokazuje przepis wraz z odnośnikiem do strony źródłowej i oznacza zmiany zaproponowane przez agenta. | Użytkownik może przejść do źródła; aplikacja nie przedstawia przerobionej wersji jako oryginału ani nie kopiuje całej treści strony bez podstawy do jej użycia. |
 
@@ -52,22 +53,22 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 
 | ID | Wymaganie | Kryterium spełnienia |
 | --- | --- | --- |
-| RF-M10 | Aplikacja pobiera z zewnętrznej bazy żywieniowej/API dane produktów dopasowanych do składników przepisu. | Dla każdego dopasowania można wskazać produkt, źródło danych, jednostkę odniesienia i ilość; niejednoznaczne dopasowanie wymaga poprawki lub jest oznaczone jako niepewne. |
-| RF-M11 | Aplikacja szacuje kcal, białko, węglowodany i tłuszcz dla całego przepisu oraz jednej porcji. | Wyliczenie sumuje wartości składników po przeliczeniu ich ilości i dzieli przez liczbę porcji; zmiana ilości lub liczby porcji aktualizuje wynik. |
-| RF-M12 | Aplikacja pokazuje kompletność szacunku i pochodzenie danych. | Wskazuje składniki pominięte z braku ilości lub danych, datę pozyskania danych i oznaczenie „szacunek”; nie pokazuje niepełnej sumy jako pełnej wartości przepisu. |
-| RF-M13 | Agent porządkuje propozycje względem celów, preferencji i kryteriów użytkownika oraz wyjaśnia kolejność. | Przy propozycji widoczne są użyte kryteria, wartości na porcję i niespełnione lub nieweryfikowalne warunki. |
-| RF-M14 | Agent uwzględnia zadeklarowane alergeny i wykluczone produkty. | Rozpoznany wykluczony składnik eliminuje przepis z wyników zgodnych; przy niepełnym składzie lub niepewnej informacji o alergenach propozycja nie jest oznaczana jako bezpieczna ani zgodna. |
+| RF-M10 | Aplikacja pobiera z bezpłatnej zewnętrznej bazy żywieniowej/API dane produktów dopasowanych do składników przepisu; budżet wynosi 0 zł miesięcznie, a przy wyborze źródła pierwszeństwo mają polskie produkty opakowane konkretnych marek (ADR-021). | Dla każdego dopasowania można wskazać produkt, źródło danych, jednostkę odniesienia i ilość. Jednoznaczne dopasowania stosujemy automatycznie; wątpliwe wymagają potwierdzenia użytkownika przed użyciem w obliczeniach, a do tego czasu pozostawiają brak danych. Brak dokładnego produktu danej marki uzupełniamy etykietą/OCR lub ręcznie, bez zastępowania innym produktem (ADR-022). |
+| RF-M11 | Aplikacja szacuje kcal, białko, węglowodany i tłuszcz dla całego przepisu, jednej porcji oraz spożytej części według znanej masy gotowego dania (ADR-023). | Wyliczenie sumuje wartości użytych składników i dzieli przez liczbę porcji albo mnoży przez udział masy spożytej w masie całego gotowego dania. Masa gotowego dania nie jest zastępowana sumą mas surowych składników. MVP nie koryguje strat obróbki; wynik ma oznaczenie szacunku. Zmiana ilości lub podstawy porcji aktualizuje właściwy wynik. |
+| RF-M12 | Aplikacja pokazuje kompletność szacunku i pochodzenie danych. | Wskazuje składniki pominięte z braku ilości lub danych, datę pozyskania danych i oznaczenie „szacunek”; nie pokazuje niepełnej sumy jako pełnej wartości przepisu. W bilansie dnia każda suma kcal lub makroskładnika ma osobną kompletność; suma znanych wartości przy brakach jest oznaczona „suma częściowa” z liczbą niepełnych wpisów (ADR-020). Brak jakichkolwiek znanych wartości nie jest prezentowany jako 0. |
+| RF-M13 | Agent porządkuje propozycje względem celów, preferencji i kryteriów użytkownika oraz wyjaśnia kolejność. | Przy propozycji widoczne są użyte kryteria, wartości na porcję i niespełnione lub nieweryfikowalne warunki. Gdy nie ma potwierdzonego pełnego spełnienia kryteriów liczbowych, dodatkowo pokazujemy oddzielną sekcję najbliższych propozycji, z konkretnymi odstępstwami i brakami danych, bez cichej zmiany kryteriów (ADR-022). |
+| RF-M14 | Agent uwzględnia zadeklarowane alergeny i wykluczone produkty. | Przepis z rozpoznanym alergenem lub wykluczonym produktem jest ukrywany we wszystkich sekcjach wyników wyszukiwania, także w najbliższych propozycjach (ADR-022). Przy niepełnym składzie lub niepewnej informacji o alergenach propozycja nie jest oznaczana jako bezpieczna ani zgodna. |
 | RF-M15 | Aplikacja obsługuje brak dostępu do strony, bazy żywieniowej albo brak wyników. | Pokazuje przyczynę ograniczenia i pozwala zmienić zapytanie lub uzupełnić dane; nie prezentuje fikcyjnego przepisu ani wyliczenia. |
 
 ### 3.4. Plan, dziennik i aparat
 
 | ID | Wymaganie | Kryterium spełnienia |
 | --- | --- | --- |
-| RF-M16 | Użytkownik może dodać wybrany przepis i liczbę porcji do dziennego planu oraz zmienić lub usunąć wpis. | Plan jest trwały; suma planowanych kcal i makroskładników oraz odniesienie do celów aktualizują się po zmianie. |
-| RF-M17 | Użytkownik może zapisać, poprawić i usunąć faktycznie zjedzony posiłek w dzienniku. | Wpis może powstać z planu lub ręcznie; suma spożycia jest liczona wyłącznie z wpisów dziennika. |
-| RF-M18 | Użytkownik może sfotografować tabelę wartości odżywczych produktu i odczytać ją metodą OCR na potrzeby wpisu do dziennika. | Przed zapisem widzi i może poprawić odczytane wartości, jednostkę odniesienia i ilość; błędny odczyt nie jest zapisywany automatycznie. |
-| RF-M19 | Własna baza danych trwale przechowuje profile, plany i dzienniki z pełnym CRUD. | Dla każdego zbioru można potwierdzić utworzenie, odczyt, aktualizację i usunięcie danych właściwego konta. |
-| RF-M20 | Aplikacja przechowuje dane konta na telefonie, umożliwia lokalny CRUD profilu, planu i dziennika oraz synchronizuje trwałą kolejkę po uruchomieniu i odzyskaniu połączenia. | Offline pokazuje dane z czasem synchronizacji; zmiany są widoczne z oznaczeniem oczekiwania na wysłanie i przetrwają restart. Synchronizacja nie dubluje zapisów; konflikt rozstrzyga użytkownik, a niezależne wpisy wysyłają się dalej. Nowe wyszukiwanie LLM wymaga sieci. Brak cache i awaria mają odrębne stany. |
+| RF-M16 | Użytkownik może dodać wybrany przepis i liczbę porcji do dziennego planu oraz zmienić lub usunąć wpis. | Plan jest trwały; suma planowanych kcal i makroskładników oraz odniesienie do celu właściwego dla danego dnia aktualizują się po zmianie. Nowe wykluczenie nie usuwa automatycznie niezgodnego wpisu dzisiejszego lub przyszłego planu: wpis ma wyraźne ostrzeżenie i możliwość zamiany/usunięcia przez użytkownika. Historia spożycia pozostaje zachowana (ADR-024). |
+| RF-M17 | Użytkownik może zapisać, poprawić i usunąć faktycznie zjedzony posiłek w dzienniku. | Wpis może powstać z planu lub ręcznie; suma spożycia jest liczona wyłącznie z wpisów dziennika. Ilość można podać jako część opakowania o znanej masie/objętości (ADR-020) albo masę zjedzonej części przy znanej masie całego gotowego dania (ADR-023). Aplikacja zachowuje podstawę przeliczenia, nie zgaduje brakujących ilości i nie nadpisuje historii przy zmianie źródła. |
+| RF-M18 | Użytkownik może sfotografować tabelę wartości odżywczych produktu albo wybrać zdjęcie z telefonu i odczytać je lokalnie metodą OCR na potrzeby wpisu do dziennika (ADR-019). | OCR działa offline od pierwszego skanowania, bez wcześniejszego pobrania modułu. Przed zapisem użytkownik może poprawić wartości, jednostkę odniesienia i ilość; błędny odczyt nie zapisuje się automatycznie. Ostatni szkic pól bez zdjęcia przetrwa restart do zatwierdzenia, anulowania lub ręcznego wylogowania (ADR-025). Po zatwierdzeniu pozostają dane wpisu, bez fotografii w aplikacji lub synchronizacji; oryginał w galerii pozostaje nienaruszony. |
+| RF-M19 | Własna baza danych trwale przechowuje profile, plany i dzienniki z pełnym CRUD. | Dla każdego zbioru można potwierdzić utworzenie, odczyt, aktualizację i usunięcie danych właściwego konta. Historia planów, dziennika i celów aktywnego konta pozostaje do ręcznego usunięcia danych lub konta, bez limitu wieku; usunięte dane mogą pozostać w niedostępnych dla użytkowników backupach maksymalnie 7 dni (ADR-025). |
+| RF-M20 | Aplikacja przechowuje dane konta na telefonie, umożliwia lokalny CRUD profilu, planu i dziennika oraz synchronizuje trwałą kolejkę przy otwartej aplikacji: po uruchomieniu, powrocie na pierwszy plan i odzyskaniu połączenia podczas używania (ADR-018). | Offline pokazuje dane z czasem synchronizacji; zmiany są widoczne z oznaczeniem oczekiwania na wysłanie i przetrwają restart. Synchronizacja nie dubluje zapisów; konflikt rozstrzyga użytkownik, a niezależne wpisy wysyłają się dalej. Synchronizacja w tle nie jest wymagana; odwołana sesja blokuje dostęp i synchronizację bez kasowania kolejki. Nowe wyszukiwanie LLM wymaga sieci. Brak cache i awaria mają odrębne stany. |
 
 ### 3.5. Inicjalizacja serwera i model AI
 
@@ -110,7 +111,7 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 - **Aktor:** użytkownik; pomocniczo agent AI i zewnętrzna baza żywieniowa/API.
 - **Warunek wstępny:** dostępny jest przepis ze składnikami i liczbą porcji.
 - **Przebieg podstawowy:** 1. Agent dopasowuje składniki do produktów w bazie żywieniowej. 2. Przelicza ilości i sumuje wartości na porcję. 3. Porównuje wynik z celami i ograniczeniami. 4. Użytkownik ogląda źródła, obliczenia i powody kolejności propozycji. 5. Może zatwierdzić proponowaną zmianę składnika lub ilości.
-- **Warianty:** niejednoznaczny produkt → korekta dopasowania; brak danych lub ilości → niepełny szacunek; wykluczony składnik → brak oznaczenia zgodności; niedostępne API → komunikat bez fikcyjnych wartości.
+- **Warianty:** niejednoznaczny produkt → potwierdzenie dopasowania; brak dokładnego produktu danej marki → etykieta/OCR lub ręczne uzupełnienie, bez zastępowania innym produktem; brak danych lub ilości → niepełny szacunek; rozpoznany wykluczony składnik → ukrycie przepisu w wynikach; brak potwierdzonych trafień kryteriów liczbowych → osobna sekcja najbliższych propozycji z powodami; niedostępne API → komunikat bez fikcyjnych wartości.
 - **Wynik:** użytkownik wybiera przepis, znając ograniczenia oszacowania.
 - **Wymagania:** RF-M08, RF-M10–RF-M15.
 
@@ -134,19 +135,19 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 
 ### PU-M06 — Odczyt etykiety do dziennika
 
-- **Aktor:** użytkownik; pomocniczo aparat i OCR.
+- **Aktor:** użytkownik; pomocniczo aparat, wybór zdjęcia z telefonu i lokalne OCR.
 - **Warunek wstępny:** użytkownik chce ręcznie dodać spożyty produkt.
-- **Przebieg podstawowy:** 1. Fotografuje tabelę wartości odżywczych. 2. Aplikacja pokazuje odczytane kcal i makroskładniki wraz z jednostką odniesienia. 3. Użytkownik poprawia odczyt, podaje zjedzoną ilość i zatwierdza wpis.
-- **Warianty:** brak dostępu do aparatu lub nieczytelna etykieta → ręczne wprowadzenie; brak wartości → pole pozostaje nieznane, a nie zerowe; anulowanie → brak wpisu.
-- **Wynik:** potwierdzony produkt trafia do dziennika.
+- **Przebieg podstawowy:** 1. Fotografuje tabelę wartości odżywczych albo wybiera zdjęcie z telefonu. 2. Aplikacja odczytuje obraz lokalnie i pokazuje kcal oraz makroskładniki wraz z jednostką odniesienia; OCR działa także przy pierwszym użyciu bez sieci. 3. Użytkownik poprawia odczyt, podaje zjedzoną ilość bezpośrednio albo przez masę/objętość opakowania i zjedzoną część, sprawdza przeliczenie i zatwierdza wpis. 4. Aplikacja zachowuje zatwierdzone dane oraz podstawę rachunku ilości i usuwa swoją kopię obrazu; nie zmienia oryginału w galerii.
+- **Warianty:** brak dostępu do aparatu → wybór istniejącego zdjęcia albo ręczne wprowadzenie; nieczytelna etykieta → nowe zdjęcie lub ręczna korekta; brak wartości → pole pozostaje nieznane, a nie zerowe; anulowanie → brak wpisu; brak sieci → lokalny OCR i zapis, z późniejszą synchronizacją danych bez obrazu.
+- **Wynik:** potwierdzony produkt trafia do dziennika; zdjęcie nie jest archiwizowane przez aplikację ani synchronizowane z kontem.
 - **Wymagania:** RF-M17–RF-M19.
 
 ### PU-M07 — Odczyt danych bez połączenia i wylogowanie
 
 - **Aktor:** użytkownik; pomocniczo własny serwer.
 - **Warunek wstępny:** wcześniej zalogowano się na urządzeniu.
-- **Przebieg podstawowy:** 1. Aplikacja pokazuje lokalne dane z czasem synchronizacji. 2. Użytkownik może zmieniać profil, plan i dziennik także offline; zmiany trafiają do trwałej kolejki. 3. Po odzyskaniu połączenia aplikacja odnawia dostęp w razie potrzeby i synchronizuje operacje bez duplikatów. 4. Konflikt wymaga wyboru użytkownika. 5. Ręczne wylogowanie usuwa tokeny i dane konta, po rozstrzygnięciu losu niewysłanych zmian.
-- **Warianty:** brak sieci → oznaczenie nieaktualności i oczekujących zmian; wygasły token dostępu → automatyczne odnowienie bez wylogowania; odwołana sesja → ponowne logowanie bez cichego kasowania niewysłanych zmian; brak cache → „Brak danych na urządzeniu”; wylogowanie z kolejką → synchronizuj, wróć lub wyloguj z usunięciem zmian.
+- **Przebieg podstawowy:** 1. Aplikacja pokazuje lokalne dane z czasem synchronizacji. 2. Użytkownik może zmieniać profil, plan i dziennik także offline; zmiany trafiają do trwałej kolejki. 3. Przy uruchomieniu, powrocie na pierwszy plan lub odzyskaniu połączenia w otwartej aplikacji klient odnawia dostęp w razie potrzeby i synchronizuje operacje bez duplikatów. 4. Konflikt wymaga wyboru użytkownika. 5. Ręczne wylogowanie usuwa tokeny i dane konta, po rozstrzygnięciu losu niewysłanych zmian.
+- **Warianty:** brak sieci → oznaczenie nieaktualności i oczekujących zmian; wygasły token dostępu → automatyczne odnowienie bez wylogowania; potwierdzone odwołanie sesji → blokada dostępu i synchronizacji do ponownego zalogowania, z zachowaniem danych i kolejki; pobyt w tle → synchronizacja nie jest wymagana i może zostać wznowiona po powrocie; brak cache → „Brak danych na urządzeniu”; wylogowanie z kolejką → synchronizuj, wróć lub wyloguj z usunięciem zmian.
 - **Wynik:** dane konta są dostępne zgodnie ze stanem sesji i połączenia.
 - **Wymagania:** RF-M02, RF-M20.
 
@@ -195,7 +196,7 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 1. Główną funkcją aplikacji jest osobisty dietetyk AI: wyszukiwanie przepisów, dobór posiłków, planowanie i dziennik spożycia.
 2. Agent przeszukuje publiczne strony zamiast polegać na płatnym planie API z przepisami. Przy automatycznym odczycie respektuje warunki korzystania ze źródeł i ich ograniczenia techniczne; podaje link do przepisu.
 3. Wartości odżywcze są szacowane z ilości składników i danych zewnętrznej bazy. Wynik na porcję wymaga znanej liczby porcji. Braki i niepewność pozostają widoczne.
-4. Rozpoznany alergen lub wykluczony produkt wyklucza oznaczenie przepisu jako zgodnego. Brak informacji o składzie nie jest potwierdzeniem bezpieczeństwa.
+4. Rozpoznany alergen lub wykluczony produkt powoduje ukrycie przepisu we wszystkich sekcjach wyników wyszukiwania, również w najbliższych propozycjach (ADR-022). Brak informacji o składzie nie jest potwierdzeniem zgodności ani bezpieczeństwa.
 5. Plan i dziennik są odrębne. Zapisanie planu nie oznacza spożycia posiłku.
 6. Własny serwer przechowuje dane kont, profili, planów i dzienników. Zewnętrzna baza żywieniowa/API spełnia wymaganie użycia zewnętrznego API; aparat używany do OCR etykiety spełnia wymaganie użycia sensora.
 7. Dostawcę modelu AI wybiera operator podczas inicjalizacji serwera: OpenAI API albo LM Studio. Wybór dotyczy zadań agenta wymagających modelu językowego, a nie źródła danych żywieniowych.
@@ -205,9 +206,9 @@ Pozyskanie przepisów nie może wymagać płatnego planu API z przepisami. Wynik
 ### 7.2. Decyzje otwarte przed implementacją
 
 1. **Źródła przepisów:** wybrać wyszukiwarkę i zbiór stron dopuszczających automatyczny odczyt, ustalić limity zapytań, sposób obsługi zmian struktury stron i zakres przechowywania treści.
-2. **Baza żywieniowa:** wybrać dostępne API, sprawdzić licencję, limity oraz pokrycie polskich produktów i składników.
-3. **Obliczenia:** ustalić tabelę przeliczników jednostek i reguły dla składników bez ilości, strat przy obróbce oraz różnic między masą surową a gotową.
-4. **Konto i prywatność:** doprecyzować rejestrację, weryfikację email, łączenie tożsamości Google i hasła oraz pełną retencję danych serwera. Trwałość sesji, lokalny cache i wybór użytkownika przy konflikcie są już przyjęte.
+2. **Baza żywieniowa:** wybrać konkretne bezpłatne API lub źródła, sprawdzić licencję/cache, limity, pokrycie polskich produktów markowych i składników oraz reguły jednoznacznego dopasowania. Budżet 0 zł, priorytet pokrycia i potwierdzanie wątpliwych dopasowań są przyjęte w ADR-021.
+3. **Obliczenia:** wybrać i zweryfikować źródła przeliczników dla konkretnych składników i warunków miary, uzgodnić formaty oraz precyzję i zaokrąglanie. Część opakowania i częściowe sumy dnia są przyjęte w ADR-020; spożycie według masy gotowego dania, zweryfikowane miary domowe i brak korekt strat obróbki w MVP — w ADR-023. Brak ilości nadal wymaga uzupełnienia, nie zgadywania.
+4. **Konto i prywatność:** doprecyzować pierwsze logowanie i weryfikację dotychczasowych użytkowników po migracji, odzyskiwanie dostępu, kontrakt uwierzytelniania z API oraz szczegóły usuwania konta i pełną retencję danych serwera. Zachowanie kont i ich danych, weryfikacja email nowych kont hasłowych oraz łączenie metod po potwierdzeniu dostępu są przyjęte w ADR-016. ADR-017 dopuszcza jednorazowe ustawienie nowego hasła przez link email podczas migracji i wprowadza usuwanie konta w aplikacji już w MVP (RF-M22). Trwałość sesji, lokalny cache i wybór użytkownika przy konflikcie są już przyjęte.
 5. **Alergeny:** ustalić słownik składników i reguły oznaczania niepewności; automatyczna klasyfikacja nie powinna gwarantować bezpieczeństwa przy alergii.
 
 ## 8. Wymagania projektowe poza zakresem funkcjonalnym

@@ -162,6 +162,6 @@ Wpływ i częstotliwość: ...
 
 ## 6. Zasady priorytetu i statusów
 
-`P0` oznacza zadanie blokujące przepływ MVP, bezpieczeństwo danych lub wymóg zaliczenia. `P1` oznacza wymagany element, który nie blokuje równoległej pracy. `P2` oznacza ulepszenie po MVP. Każde RF-M01–RF-M21 musi znaleźć się w P0/P1 przed odbiorem; przeniesienie go do P2 oznacza jawne zmniejszenie zakresu MVP i wymaga zmiany planu.
+`P0` oznacza zadanie blokujące przepływ MVP, bezpieczeństwo danych lub wymóg zaliczenia. `P1` oznacza wymagany element, który nie blokuje równoległej pracy. `P2` oznacza ulepszenie po MVP. Każde RF-M01–RF-M22 musi znaleźć się w P0/P1 przed odbiorem; przeniesienie go do P2 oznacza jawne zmniejszenie zakresu MVP i wymaga zmiany planu.
 
 Status „zrobione” jest dozwolony dopiero po przejściu kryteriów, testów i Definition of Done z [planu wytwarzania](plan-wytwarzania.md). Samo zakończenie kodowania oznacza co najwyżej „do przeglądu”.
