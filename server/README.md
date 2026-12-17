@@ -17,11 +17,13 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 # Ustaw DATABASE_URL, JWT_SECRET i działający AI_PROVIDER / AI_MODEL / AI_BASE_URL.
 alembic upgrade head
-uvicorn app.main:app --reload
+uvicorn app.main:app --host 127.0.0.1 --reload
 ```
 
 `/health` sprawdza dostępność procesu. Przy starcie aplikacja sprawdza `/models`
 wybranego dostawcy AI, ale niedostępność modelu nie blokuje uruchomienia API.
+`/ready` dodatkowo sprawdza połączenie z bazą i zwraca HTTP 503 przy jej
+niedostępności; korzysta z niego healthcheck kontenera.
 Wyszukiwanie przepisów, które wymaga ekstrakcji, zwraca wtedy niekompletny szablon
 oznaczony `model_status: "fallback_template"` i ostrzeżenie
 `MODEL_FALLBACK_TEMPLATE`. Szablon nie dopowiada składników ani wartości
