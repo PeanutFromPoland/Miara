@@ -63,11 +63,18 @@ dopowiadać ilości, konwersji ani wartości żywieniowych. Konwersja do g/ml wy
 - Przepisy i wyszukiwanie: `/v1/recipe-searches`, `/v1/recipes/{version_id}`,
   warianty, odczyt oszacowania i korekta dopasowania składnika.
 - Plan i dziennik: dzienne odczyty oraz pełny CRUD wpisów pod `/v1/plan` i
-  `/v1/diary`.
+  `/v1/diary`. Odczyt dnia zwraca historyczny `goal` oraz `known_totals` i `missing_counts` osobno dla kcal i makro. Zmiana celu może podać `goal_effective_from` jako lokalną datę z kolejki offline.
 
 Prywatne mutacje wymagają `Authorization: Bearer ...` i nagłówka
-`Idempotency-Key: <UUID>`. `PATCH` i `DELETE` wymagają `version`. Błędy zwracają
+`Idempotency-Key: <UUID>`. `PATCH` przekazuje `version` w treści, a `DELETE` w zapytaniu URL. Dotychczasowe żądania `DELETE` z wersją w treści są nadal obsługiwane. Błędy zwracają
 `code`, bezpieczny `message`, opcjonalne `details` oraz `request_id`.
+
+## Synchronizacja konta
+
+- `GET /v1/sync/changes` bez kursora zwraca stronicowaną migawkę profilu, historii celów, planu i dziennika. Kolejne strony pobiera się z `next_cursor`. Ostatnia strona zwraca `sync_cursor` używany do następnego odczytu zmian.
+- Kursory mają ważność 30 dni i działają w obrębie jednego konta. Po `410 SYNC_CURSOR_EXPIRED` klient pobiera nową migawkę i ponownie uzgadnia lokalną kolejkę. Zmiany wprowadzane podczas odczytu migawki są uwzględniane też w następnym przyroście.
+- `GET /v1/operations/{operation_id}` rozstrzyga, czy serwer przyjął operację. Zapis zasobu, potwierdzenia i zmiany odbywa się w jednej transakcji. Po usunięciu zasobu pozostaje znacznik i minimalne potwierdzenie. Poprzednie odpowiedzi z treścią tego zasobu są usuwane. Ponowienie wcześniejszego zapisu usuniętego zasobu zwraca `409 RESOURCE_DELETED`.
+- Odczyt bieżącej wersji przy konflikcie obejmuje `GET /v1/profile`, `GET /v1/plan/entries/{id}` i `GET /v1/diary/entries/{id}`.
 
 ## Granice obecnego MVP
 

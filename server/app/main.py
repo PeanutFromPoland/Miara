@@ -5,6 +5,7 @@ import logging
 import uuid
 from datetime import date, timedelta
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 import jwt
@@ -18,24 +19,29 @@ from jwt import InvalidTokenError
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.config import get_settings
 from app.ai import ModelUnavailable, extract_recipe, fallback_recipe_template
 from app.db import SessionLocal, get_db
 from app.models import (
-    Account, DailyPlanEntry, DiaryEntry, ExternalIdentity, NutritionProfile,
+    Account, AccountChange, DailyPlanEntry, DiaryEntry, ExternalIdentity, NutritionGoal, NutritionProfile,
     OperationReceipt, RecipeSource, RecipeVersion, SearchRequest, SessionRecord, now_utc,
 )
-from app.nutrition import estimate_recipe
+from app.nutrition import estimate_recipe, summarize_day
 from app.schemas import (
     AccountResponse, CancelSearchResponse, DailyDiaryResponse, DailyPlanResponse, DiaryEntryInput, DiaryEntryPatch,
-    DiaryEntryResponse, GoogleAuthRequest, LoginRequest, MatchInput,
+    DiaryEntryResponse, GoogleAuthRequest, LoginRequest, MatchInput, OperationReceiptResponse,
     PlanEntryInput, PlanEntryPatch, PlanEntryResponse, ProfileInput, ProfilePatch, RecipeVariantInput,
     ErrorResponse, ProfileResponse, RecipeCardResponse, RegisterRequest, SearchCreatedResponse, SearchCriteria,
-    SearchResponse, SessionResponse, VersionInput, RefreshRequest,
+    SearchResponse, SessionResponse, SyncPageResponse, VersionInput, RefreshRequest,
 )
 from app.security import hash_password, hash_token, issue_access_token, new_refresh_token, verify_password
+from app.sync import (
+    Change, CursorExpired, delta_page, goal_id, journal_head, make_cursor, read_cursor,
+    record_changes, snapshot_page, utc_timestamp, was_deleted,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("miara.api")
@@ -49,6 +55,7 @@ app = FastAPI(title="Miara API", version="1.0.0", description="API aplikacji Mia
     500: {"model": ErrorResponse, "description": "Błąd serwera"},
 })
 bearer_scheme = HTTPBearer(auto_error=False)
+GOAL_FIELDS = ("daily_kcal_target", "protein_g_target", "carbohydrate_g_target", "fat_g_target")
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
@@ -103,6 +110,51 @@ def profile_out(row: NutritionProfile):
             "allergens": row.allergens, "version": row.version, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
 
 
+def write_profile_goal(db: Session, account: Account, profile: NutritionProfile | None, effective_from: date | None = None):
+    try:
+        time_zone = ZoneInfo(account.time_zone)
+    except ZoneInfoNotFoundError:
+        time_zone = ZoneInfo("UTC")
+    today = now_utc().astimezone(time_zone).date()
+    effective_from = effective_from or today
+    if effective_from > today:
+        fail(422, "VALIDATION_ERROR", "Cel nie może obowiązywać od przyszłego dnia.")
+    latest = db.scalar(
+        select(NutritionGoal)
+        .where(NutritionGoal.account_id == account.id)
+        .order_by(NutritionGoal.effective_from.desc())
+        .limit(1)
+    )
+    if latest is not None and effective_from < latest.effective_from:
+        fail(409, "GOAL_DATE_CONFLICT", "Istnieje już nowsza zmiana celu.",
+             {"latest_effective_from": latest.effective_from.isoformat()})
+    if latest is None or latest.effective_from != effective_from:
+        latest = NutritionGoal(account_id=account.id, effective_from=effective_from, version=1)
+        db.add(latest)
+    else:
+        latest.version += 1
+    for field in GOAL_FIELDS:
+        setattr(latest, field, getattr(profile, field) if profile is not None else None)
+    return latest
+
+
+def goal_for_day(db: Session, account_id: str, day: date):
+    goal = db.scalar(
+        select(NutritionGoal)
+        .where(NutritionGoal.account_id == account_id, NutritionGoal.effective_from <= day)
+        .order_by(NutritionGoal.effective_from.desc())
+        .limit(1)
+    )
+    if goal is None or goal.daily_kcal_target is None:
+        return None
+    return {"effective_from": goal.effective_from.isoformat(), **{field: getattr(goal, field) for field in GOAL_FIELDS}}
+
+
+def goal_out(goal: NutritionGoal):
+    return {"id": goal_id(goal.account_id, goal.effective_from), "effective_from": goal.effective_from.isoformat(),
+            "version": goal.version, **{field: getattr(goal, field) for field in GOAL_FIELDS}}
+
+
 def plan_out(row: DailyPlanEntry):
     return {"id": row.id, "date": row.local_date.isoformat(), "recipe_version_id": row.recipe_version_id,
             "servings": row.servings, "estimate_snapshot": row.estimate_snapshot, "version": row.version,
@@ -153,18 +205,52 @@ async def idempotent(request: Request, db: Session, account: Account, key: str |
     except ValueError:
         fail(422, "VALIDATION_ERROR", "Idempotency-Key musi być UUID.", [{"field": "Idempotency-Key", "reason": "Nieprawidłowy UUID"}])
     raw = await request.body()
-    fingerprint = hashlib.sha256((request.method + "\n" + request.url.path + "\n" + raw.decode("utf-8")).encode()).hexdigest()
-    db.execute(select(Account.id).where(Account.id == account.id).with_for_update())
-    old = db.scalar(select(OperationReceipt).where(OperationReceipt.account_id == account.id, OperationReceipt.operation_id == operation_id))
-    if old:
-        if old.request_hash != fingerprint:
-            fail(409, "IDEMPOTENCY_CONFLICT", "Ten klucz operacji został użyty z inną treścią.")
-        return Response(status_code=old.status_code) if old.status_code == 204 else JSONResponse(old.response_body, status_code=old.status_code)
-    status_code, body = operation()
-    db.add(OperationReceipt(account_id=account.id, operation_id=operation_id, request_hash=fingerprint,
-                            status_code=status_code, response_body=body))
-    db.commit()
-    return Response(status_code=204) if status_code == 204 else JSONResponse(body, status_code=status_code)
+    target = request.url.path
+    if request.url.query:
+        target += "?" + request.url.query
+    fingerprint = hashlib.sha256((request.method + "\n" + target + "\n" + raw.decode("utf-8")).encode()).hexdigest()
+    return await run_in_threadpool(store_operation, db, account.id, operation_id, fingerprint, operation)
+
+
+def store_operation(db: Session, account_id: str, operation_id: str, fingerprint: str, operation):
+    try:
+        if db.scalar(select(Account.status).where(Account.id == account_id).with_for_update()) != "active":
+            fail(401, "SESSION_REVOKED", "Sesja została unieważniona.")
+        old = db.scalar(select(OperationReceipt).where(
+            OperationReceipt.account_id == account_id, OperationReceipt.operation_id == operation_id,
+        ))
+        if old:
+            if old.request_hash != fingerprint:
+                fail(409, "IDEMPOTENCY_CONFLICT", "Ten klucz operacji został użyty z inną treścią.")
+            if old.status_code == 204:
+                return Response(status_code=204)
+            if old.response_body is None:
+                fail(409, "RESOURCE_DELETED", "Operacja została zapisana, ale zasób jest już usunięty.",
+                     {"operation_id": operation_id})
+            return JSONResponse(old.response_body, status_code=old.status_code)
+        status_code, body, *changes = operation()
+        db.add(OperationReceipt(account_id=account_id, operation_id=operation_id, request_hash=fingerprint,
+                                status_code=status_code, response_body=body))
+        record_changes(db, account_id, operation_id, changes)
+        db.commit()
+        return Response(status_code=204) if status_code == 204 else JSONResponse(body, status_code=status_code)
+    finally:
+        db.rollback()
+
+
+def delete_version(version: int | None, body: VersionInput | None) -> int:
+    if version is None:
+        if body is None:
+            fail(422, "VALIDATION_ERROR", "Usunięcie wymaga podania wersji zasobu.")
+        return body.version
+    if body is not None and body.version != version:
+        fail(422, "VALIDATION_ERROR", "Wersje w adresie i treści żądania różnią się.")
+    return version
+
+
+def require_fresh_id(db: Session, account_id: str, resource_type: str, resource_id: str):
+    if was_deleted(db, account_id, resource_type, resource_id):
+        fail(409, "RESOURCE_DELETED", "Ten identyfikator należy do usuniętego zasobu.")
 
 
 def resource_for_account(db: Session, model, resource_id: str, account_id: str):
@@ -326,10 +412,16 @@ async def create_profile(body: ProfileInput, request: Request, idempotency_key: 
     def op():
         if db.scalar(select(NutritionProfile).where(NutritionProfile.account_id == account.id)):
             fail(409, "PROFILE_EXISTS", "Profil dla tego konta już istnieje.")
-        row = NutritionProfile(id=str(body.id or uuid.uuid4()), account_id=account.id, **body.model_dump(exclude={"id"}))
+        require_fresh_id(db, account.id, "profile", str(body.id))
+        row = NutritionProfile(
+            id=str(body.id), account_id=account.id,
+            **body.model_dump(exclude={"id", "goal_effective_from"}),
+        )
         db.add(row)
+        goal = write_profile_goal(db, account, row, body.goal_effective_from)
         db.flush()
-        return 201, profile_out(row)
+        result = profile_out(row)
+        return 201, result, Change.saved("profile", "create", result), Change.saved("nutrition_goal", "update", goal_out(goal))
     return await idempotent(request, db, account, idempotency_key, op)
 
 
@@ -347,26 +439,40 @@ async def patch_profile(body: ProfilePatch, request: Request, idempotency_key: s
         row = db.scalar(select(NutritionProfile).where(NutritionProfile.account_id == account.id))
         if row is None:
             fail(404, "NOT_FOUND", "Profil nie został utworzony.")
+        if body.id is not None and row.id != str(body.id):
+            fail(409, "VERSION_CONFLICT", "Profil został zastąpiony na serwerze.", {"current": row.version})
         check_version(row, body.version)
-        for key, value in body.model_dump(exclude={"version"}, exclude_unset=True).items():
+        updates = body.model_dump(exclude={"id", "version", "goal_effective_from"}, exclude_unset=True)
+        changed_goal = any(field in updates and updates[field] != getattr(row, field) for field in GOAL_FIELDS)
+        for key, value in updates.items():
             setattr(row, key, value)
+        goal = write_profile_goal(db, account, row, body.goal_effective_from) if changed_goal else None
         row.version += 1
         row.updated_at = now_utc()
         db.flush()
-        return 200, profile_out(row)
+        result = profile_out(row)
+        changes = [Change.saved("profile", "update", result)]
+        if goal is not None:
+            changes.append(Change.saved("nutrition_goal", "update", goal_out(goal)))
+        return 200, result, *changes
     return await idempotent(request, db, account, idempotency_key, op)
 
 
 @app.delete("/v1/profile", status_code=204, tags=["profile"])
-async def delete_profile(body: VersionInput, request: Request, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+async def delete_profile(request: Request, body: VersionInput | None = None, version: int | None = Query(default=None, ge=1), idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db), profile_id: uuid.UUID | None = Query(default=None, alias="id")):
+    expected_version = delete_version(version, body)
     def op():
         row = db.scalar(select(NutritionProfile).where(NutritionProfile.account_id == account.id))
         if row is None:
             fail(404, "NOT_FOUND", "Profil nie został utworzony.")
-        check_version(row, body.version)
+        if profile_id is not None and row.id != str(profile_id):
+            fail(409, "VERSION_CONFLICT", "Profil został zastąpiony na serwerze.", {"current": row.version})
+        check_version(row, expected_version)
+        goal = write_profile_goal(db, account, None)
+        deletion = Change("profile", row.id, "delete", row.version + 1)
         db.delete(row)
         db.flush()
-        return 204, None
+        return 204, None, deletion, Change.saved("nutrition_goal", "update", goal_out(goal))
     return await idempotent(request, db, account, idempotency_key, op)
 
 
@@ -389,23 +495,12 @@ def visible_recipe(db: Session, recipe_id: str, account_id: str):
 
 
 def plan_summary(rows):
-    keys = ("kcal", "protein_g", "carbohydrate_g", "fat_g")
-    totals = {k: 0.0 for k in keys}
-    missing = []
+    entries = []
     for row in rows:
-        snap = row.estimate_snapshot or {}
-        for key in keys:
-            val = snap.get("estimate_per_serving", snap).get(key) if isinstance(snap.get("estimate_per_serving", snap), dict) else None
-            if val is None:
-                missing.append(f"{row.id}.{key}")
-            else:
-                totals[key] += val * row.servings
-    if missing:
-        for key in keys:
-            totals[key] = None if any(item.endswith("." + key) for item in missing) else round(totals[key], 2)
-    else:
-        totals = {k: round(v, 2) for k, v in totals.items()}
-    return {**totals, "completeness": "partial" if missing else "complete", "missing": missing}
+        snapshot = row.estimate_snapshot or {}
+        per_serving = snapshot.get("estimate_per_serving", snapshot)
+        entries.append((row.id, per_serving if isinstance(per_serving, dict) else None, row.servings))
+    return summarize_day(entries)
 
 
 @app.get("/v1/plan", tags=["plan"], response_model=DailyPlanResponse)
@@ -416,12 +511,14 @@ def get_plan(date_value: date = Query(alias="date"), limit: int = 100, cursor: s
     base = select(DailyPlanEntry).where(DailyPlanEntry.account_id == account.id, DailyPlanEntry.local_date == date_value).order_by(DailyPlanEntry.created_at, DailyPlanEntry.id)
     rows, next_cursor = page_query(db, base, cursor, limit)
     all_rows = db.scalars(select(DailyPlanEntry).where(DailyPlanEntry.account_id == account.id, DailyPlanEntry.local_date == date_value)).all()
-    return {"date": date_value.isoformat(), "entries": [plan_out(x) for x in rows], "totals": plan_summary(all_rows), "next_cursor": next_cursor}
+    return {"date": date_value.isoformat(), "entries": [plan_out(x) for x in rows],
+            "totals": plan_summary(all_rows), "goal": goal_for_day(db, account.id, date_value), "next_cursor": next_cursor}
 
 
 @app.post("/v1/plan/entries", status_code=201, tags=["plan"], response_model=PlanEntryResponse)
 async def add_plan_entry(body: PlanEntryInput, request: Request, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
     def op():
+        require_fresh_id(db, account.id, "plan_entry", str(body.id))
         recipe = visible_recipe(db, body.recipe_version_id, account.id)
         if recipe.kind == "proposal":
             fail(422, "VALIDATION_ERROR", "Zatwierdź proponowaną wersję przed dodaniem jej do planu.")
@@ -430,8 +527,14 @@ async def add_plan_entry(body: PlanEntryInput, request: Request, idempotency_key
         row = DailyPlanEntry(id=str(body.id), account_id=account.id, local_date=body.date, recipe_version_id=recipe.id, servings=body.servings, estimate_snapshot=snapshot)
         db.add(row)
         db.flush()
-        return 201, plan_out(row)
+        result = plan_out(row)
+        return 201, result, Change.saved("plan_entry", "create", result)
     return await idempotent(request, db, account, idempotency_key, op)
+
+
+@app.get("/v1/plan/entries/{entry_id}", tags=["plan"], response_model=PlanEntryResponse)
+def get_plan_entry(entry_id: str, account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+    return plan_out(resource_for_account(db, DailyPlanEntry, entry_id, account.id))
 
 
 @app.patch("/v1/plan/entries/{entry_id}", tags=["plan"], response_model=PlanEntryResponse)
@@ -452,35 +555,22 @@ async def patch_plan_entry(entry_id: str, body: PlanEntryPatch, request: Request
         row.version += 1
         row.updated_at = now_utc()
         db.flush()
-        return 200, plan_out(row)
+        result = plan_out(row)
+        return 200, result, Change.saved("plan_entry", "update", result)
     return await idempotent(request, db, account, idempotency_key, op)
 
 
 @app.delete("/v1/plan/entries/{entry_id}", status_code=204, tags=["plan"])
-async def delete_plan_entry(entry_id: str, body: VersionInput, request: Request, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+async def delete_plan_entry(entry_id: str, request: Request, body: VersionInput | None = None, version: int | None = Query(default=None, ge=1), idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+    expected_version = delete_version(version, body)
     def op():
         row = resource_for_account(db, DailyPlanEntry, entry_id, account.id)
-        check_version(row, body.version)
+        check_version(row, expected_version)
+        deletion = Change("plan_entry", row.id, "delete", row.version + 1)
         db.delete(row)
         db.flush()
-        return 204, None
+        return 204, None, deletion
     return await idempotent(request, db, account, idempotency_key, op)
-
-
-def diary_totals(rows):
-    keys = ("kcal", "protein_g", "carbohydrate_g", "fat_g")
-    totals = {k: 0.0 for k in keys}
-    missing = []
-    for row in rows:
-        snap = row.nutrition_snapshot or {}
-        for key in keys:
-            value = snap.get(key)
-            if value is None:
-                missing.append(f"{row.id}.{key}")
-            else:
-                totals[key] += value
-    return {**{k: (None if any(x.endswith("." + k) for x in missing) else round(v, 2)) for k, v in totals.items()},
-            "completeness": "partial" if missing else "complete", "missing": missing}
 
 
 @app.get("/v1/diary", tags=["diary"], response_model=DailyDiaryResponse)
@@ -491,12 +581,15 @@ def get_diary(date_value: date = Query(alias="date"), limit: int = 100, cursor: 
     base = select(DiaryEntry).where(DiaryEntry.account_id == account.id, DiaryEntry.local_date == date_value).order_by(DiaryEntry.created_at, DiaryEntry.id)
     rows, next_cursor = page_query(db, base, cursor, limit)
     all_rows = db.scalars(select(DiaryEntry).where(DiaryEntry.account_id == account.id, DiaryEntry.local_date == date_value)).all()
-    return {"date": date_value.isoformat(), "entries": [diary_out(x) for x in rows], "totals": diary_totals(all_rows), "next_cursor": next_cursor}
+    totals = summarize_day((row.id, row.nutrition_snapshot, 1) for row in all_rows)
+    return {"date": date_value.isoformat(), "entries": [diary_out(x) for x in rows],
+            "totals": totals, "goal": goal_for_day(db, account.id, date_value), "next_cursor": next_cursor}
 
 
 @app.post("/v1/diary/entries", status_code=201, tags=["diary"], response_model=DiaryEntryResponse)
 async def add_diary_entry(body: DiaryEntryInput, request: Request, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
     def op():
+        require_fresh_id(db, account.id, "diary_entry", str(body.id))
         plan_id = str(body.plan_entry_id) if body.plan_entry_id else None
         recipe_id = body.recipe_version_id
         name, quantity, unit = body.name, body.quantity, body.unit
@@ -511,8 +604,14 @@ async def add_diary_entry(body: DiaryEntryInput, request: Request, idempotency_k
                          unit=unit, nutrition_snapshot=body.nutrition_snapshot.model_dump())
         db.add(row)
         db.flush()
-        return 201, diary_out(row)
+        result = diary_out(row)
+        return 201, result, Change.saved("diary_entry", "create", result)
     return await idempotent(request, db, account, idempotency_key, op)
+
+
+@app.get("/v1/diary/entries/{entry_id}", tags=["diary"], response_model=DiaryEntryResponse)
+def get_diary_entry(entry_id: str, account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+    return diary_out(resource_for_account(db, DiaryEntry, entry_id, account.id))
 
 
 @app.patch("/v1/diary/entries/{entry_id}", tags=["diary"], response_model=DiaryEntryResponse)
@@ -527,19 +626,79 @@ async def patch_diary_entry(entry_id: str, body: DiaryEntryPatch, request: Reque
         row.version += 1
         row.updated_at = now_utc()
         db.flush()
-        return 200, diary_out(row)
+        result = diary_out(row)
+        return 200, result, Change.saved("diary_entry", "update", result)
     return await idempotent(request, db, account, idempotency_key, op)
 
 
 @app.delete("/v1/diary/entries/{entry_id}", status_code=204, tags=["diary"])
-async def delete_diary_entry(entry_id: str, body: VersionInput, request: Request, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+async def delete_diary_entry(entry_id: str, request: Request, body: VersionInput | None = None, version: int | None = Query(default=None, ge=1), idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+    expected_version = delete_version(version, body)
     def op():
         row = resource_for_account(db, DiaryEntry, entry_id, account.id)
-        check_version(row, body.version)
+        check_version(row, expected_version)
+        deletion = Change("diary_entry", row.id, "delete", row.version + 1)
         db.delete(row)
         db.flush()
-        return 204, None
+        return 204, None, deletion
     return await idempotent(request, db, account, idempotency_key, op)
+
+
+@app.get("/v1/operations/{operation_id}", tags=["sync"], response_model=OperationReceiptResponse)
+def operation_receipt(operation_id: uuid.UUID, account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+    receipt = db.scalar(select(OperationReceipt).where(
+        OperationReceipt.account_id == account.id, OperationReceipt.operation_id == str(operation_id),
+    ))
+    if receipt is None:
+        fail(404, "NOT_FOUND", "Nie znaleziono potwierdzenia operacji.")
+    change = db.scalar(select(AccountChange).where(
+        AccountChange.account_id == account.id, AccountChange.operation_id == receipt.operation_id,
+    ).order_by(AccountChange.sequence).limit(1))
+    return {"operation_id": receipt.operation_id, "applied_at": utc_timestamp(receipt.created_at),
+            "resource_type": change.resource_type if change else None,
+            "resource_id": change.resource_id if change else None,
+            "action": change.action if change else None,
+            "result_version": change.version if change else None}
+
+
+@app.get("/v1/sync/changes", tags=["sync"], response_model=SyncPageResponse)
+def sync_account(
+    cursor: str | None = Query(default=None, max_length=2048),
+    limit: int = Query(default=100, ge=1, le=100),
+    account: Account = Depends(get_current_account),
+    db: Session = Depends(get_db),
+):
+    try:
+        if db.scalar(select(Account.status).where(Account.id == account.id).with_for_update(read=True)) != "active":
+            fail(401, "SESSION_REVOKED", "Sesja została unieważniona.")
+        secret = settings.jwt_secret
+        if cursor is None:
+            state = {"mode": "snapshot", "sequence": journal_head(db, account.id)}
+        else:
+            try:
+                state = read_cursor(secret, account.id, cursor)
+            except CursorExpired:
+                fail(410, "SYNC_CURSOR_EXPIRED", "Kursor synchronizacji wygasł. Pobierz aktualną migawkę konta.")
+            except ValueError:
+                fail(422, "VALIDATION_ERROR", "Nieprawidłowy kursor synchronizacji.")
+        as_of = state.setdefault("as_of", utc_timestamp(now_utc()))
+        mode = state["mode"]
+        if mode == "snapshot":
+            collections = (
+                ("profile", NutritionProfile, NutritionProfile.id, profile_out),
+                ("nutrition_goal", NutritionGoal, NutritionGoal.effective_from, goal_out),
+                ("plan_entry", DailyPlanEntry, DailyPlanEntry.id, plan_out),
+                ("diary_entry", DiaryEntry, DiaryEntry.id, diary_out),
+            )
+            items, continuation = snapshot_page(db, account.id, state, limit, collections)
+            checkpoint = state["sequence"]
+        else:
+            items, continuation, checkpoint = delta_page(db, account.id, state, limit)
+        next_cursor = make_cursor(secret, account.id, continuation) if continuation is not None else None
+        sync_cursor = make_cursor(secret, account.id, {"mode": "delta", "sequence": checkpoint}) if continuation is None else None
+        return {"mode": mode, "items": items, "next_cursor": next_cursor, "sync_cursor": sync_cursor, "as_of": as_of}
+    finally:
+        db.rollback()
 
 
 def recipe_card(db: Session, version_id: str, account_id: str):
@@ -596,7 +755,7 @@ async def make_variant(version_id: str, body: RecipeVariantInput, request: Reque
                             visibility="private", kind="approved" if body.approved else "proposal", data=data)
         db.add(row)
         db.flush()
-        return 201, {**recipe_card(db, row.id, account.id), **row.data}
+        return 201, {**recipe_card(db, row.id, account.id), **row.data}, Change("recipe_variant", row.id, "create")
     return await idempotent(request, db, account, idempotency_key, op)
 
 
@@ -640,7 +799,7 @@ async def update_match(version_id: str, ingredient_id: str, body: MatchInput, re
                             created_by_account_id=account.id, visibility="private", kind="approved", data=data)
         db.add(row)
         db.flush()
-        return 200, {**recipe_card(db, row.id, account.id), **row.data}
+        return 200, {**recipe_card(db, row.id, account.id), **row.data}, Change("food_match", row.id, "update", data["version"])
     return await idempotent(request, db, account, idempotency_key, op)
 
 

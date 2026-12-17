@@ -50,6 +50,14 @@ class ProfileResponse(BaseModel):
     updated_at: str
 
 
+class DailyGoalResponse(BaseModel):
+    effective_from: Date
+    daily_kcal_target: int
+    protein_g_target: float | None
+    carbohydrate_g_target: float | None
+    fat_g_target: float | None
+
+
 class RecipeSourceResponse(BaseModel):
     url: str
     domain: str
@@ -95,6 +103,7 @@ class DailyPlanResponse(BaseModel):
     date: Date
     entries: list[PlanEntryResponse]
     totals: dict
+    goal: DailyGoalResponse | None
     next_cursor: str | None
 
 
@@ -102,7 +111,41 @@ class DailyDiaryResponse(BaseModel):
     date: Date
     entries: list[DiaryEntryResponse]
     totals: dict
+    goal: DailyGoalResponse | None
     next_cursor: str | None
+
+
+class OperationReceiptResponse(BaseModel):
+    operation_id: str
+    resource_type: str | None
+    resource_id: str | None
+    action: Literal["create", "update", "delete", "cancel"] | None
+    result_version: int | None
+    applied_at: str
+
+
+class SyncUpsertResponse(BaseModel):
+    action: Literal["upsert"]
+    resource_type: Literal["profile", "nutrition_goal", "plan_entry", "diary_entry"]
+    resource_id: str
+    version: int
+    resource: dict
+
+
+class SyncDeleteResponse(BaseModel):
+    action: Literal["delete"]
+    resource_type: Literal["profile", "plan_entry", "diary_entry"]
+    resource_id: str
+    version: int
+    deleted_at: str
+
+
+class SyncPageResponse(BaseModel):
+    mode: Literal["snapshot", "delta"]
+    items: list[SyncUpsertResponse | SyncDeleteResponse]
+    next_cursor: str | None
+    sync_cursor: str | None
+    as_of: str
 
 
 class SearchCreatedResponse(BaseModel):
@@ -158,6 +201,7 @@ class GoogleAuthRequest(APIModel):
 class ProfileInput(APIModel):
     id: UUID
     daily_kcal_target: int = Field(gt=0, le=10000)
+    goal_effective_from: Date | None = None
     protein_g_target: float | None = Field(default=None, ge=0, le=1000)
     carbohydrate_g_target: float | None = Field(default=None, ge=0, le=2000)
     fat_g_target: float | None = Field(default=None, ge=0, le=1000)
@@ -168,7 +212,9 @@ class ProfileInput(APIModel):
 
 
 class ProfilePatch(APIModel):
+    id: UUID | None = None
     version: int = Field(ge=1)
+    goal_effective_from: Date | None = None
     daily_kcal_target: int | None = Field(default=None, gt=0, le=10000)
     protein_g_target: float | None = Field(default=None, ge=0, le=1000)
     carbohydrate_g_target: float | None = Field(default=None, ge=0, le=2000)

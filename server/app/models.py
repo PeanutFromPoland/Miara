@@ -65,6 +65,18 @@ class NutritionProfile(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
 
+class NutritionGoal(Base):
+    __tablename__ = "nutrition_goals"
+
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    effective_from: Mapped[date] = mapped_column(Date, primary_key=True)
+    daily_kcal_target: Mapped[int | None] = mapped_column(Integer)
+    protein_g_target: Mapped[float | None] = mapped_column(Float)
+    carbohydrate_g_target: Mapped[float | None] = mapped_column(Float)
+    fat_g_target: Mapped[float | None] = mapped_column(Float)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+
+
 class RecipeSource(Base):
     __tablename__ = "recipe_sources"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -143,3 +155,22 @@ class OperationReceipt(Base):
     response_body: Mapped[dict | None] = mapped_column(json_type(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     __table_args__ = (UniqueConstraint("account_id", "operation_id"), Index("ix_receipts_created", "created_at"))
+
+
+class AccountChange(Base):
+    __tablename__ = "account_changes"
+
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    operation_id: Mapped[str] = mapped_column(String(36))
+    resource_type: Mapped[str] = mapped_column(String(24))
+    resource_id: Mapped[str] = mapped_column(String(36))
+    action: Mapped[str] = mapped_column(String(12))
+    version: Mapped[int | None] = mapped_column(Integer)
+    resource: Mapped[dict | None] = mapped_column(json_type(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    __table_args__ = (
+        Index("ix_account_changes_sequence", "account_id", "sequence"),
+        Index("ix_account_changes_operation", "account_id", "operation_id"),
+        Index("ix_account_changes_resource", "account_id", "resource_type", "resource_id"),
+    )

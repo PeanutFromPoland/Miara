@@ -5,6 +5,34 @@ import math
 NUTRIENTS = ("kcal", "protein_g", "carbohydrate_g", "fat_g")
 
 
+def summarize_day(entries) -> dict:
+    keys = ("kcal", "protein_g", "carbohydrate_g", "fat_g")
+    totals = dict.fromkeys(keys, 0.0)
+    missing_counts = dict.fromkeys(keys, 0)
+    missing = []
+    entry_count = 0
+    for entry_id, snapshot, multiplier in entries:
+        entry_count += 1
+        for key in keys:
+            value = (snapshot or {}).get(key)
+            if value is None:
+                missing_counts[key] += 1
+                missing.append(f"{entry_id}.{key}")
+            else:
+                totals[key] += value * multiplier
+    known_totals = {
+        key: round(total, 2) if not entry_count or missing_counts[key] < entry_count else None
+        for key, total in totals.items()
+    }
+    return {
+        **{key: None if missing_counts[key] else total for key, total in known_totals.items()},
+        "known_totals": known_totals,
+        "missing_counts": missing_counts,
+        "completeness": "partial" if missing else "complete",
+        "missing": missing,
+    }
+
+
 def estimate_recipe(ingredients: list[dict] | None, servings: float | None) -> dict:
     """Calculate only from explicit normalized quantities and a per-amount food snapshot."""
     missing: list[dict[str, str]] = []
