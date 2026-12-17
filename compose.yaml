@@ -1,0 +1,76 @@
+name: miara
+
+x-server: &server
+  image: miara-server:local
+  build:
+    context: ./server
+  environment:
+    DATABASE_URL: postgresql+psycopg://miara:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/miara?connect_timeout=5
+    JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+    AI_PROVIDER: ${AI_PROVIDER:-lm_studio}
+    AI_BASE_URL: ${AI_BASE_URL:-http://host.docker.internal:1234/v1}
+    AI_MODEL: ${AI_MODEL:-your-model-id}
+    AI_API_KEY: ${AI_API_KEY:-}
+    AI_CONNECT_TIMEOUT_SECONDS: ${AI_CONNECT_TIMEOUT_SECONDS:-5}
+    AI_READ_TIMEOUT_SECONDS: ${AI_READ_TIMEOUT_SECONDS:-20}
+    ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-15}
+    SEARCH_TIMEOUT_SECONDS: ${SEARCH_TIMEOUT_SECONDS:-300}
+    SEARCH_RETENTION_DAYS: ${SEARCH_RETENTION_DAYS:-30}
+    RECIPE_DISCOVERY_URL: ${RECIPE_DISCOVERY_URL:-}
+    RECIPE_DISCOVERY_API_KEY: ${RECIPE_DISCOVERY_API_KEY:-}
+    RECIPE_SOURCE_TERMS_CONFIRMED: ${RECIPE_SOURCE_TERMS_CONFIRMED:-false}
+    SOURCE_CONTENT_PROCESSING_ALLOWED: ${SOURCE_CONTENT_PROCESSING_ALLOWED:-false}
+    GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: miara
+      POSTGRES_USER: miara
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  migrate:
+    <<: *server
+    command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  server:
+    <<: *server
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+volumes:
+  postgres_data:

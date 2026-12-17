@@ -1,0 +1,11 @@
+# Allow only runtime sources; never send local envs/virtualenvs to the builder.
+**
+!requirements.txt
+!alembic.ini
+!app/
+!app/*.py
+!migrations/
+!migrations/*.py
+!migrations/versions/
+!migrations/versions/*.py
+**/*-peanut-ms-pro9.*

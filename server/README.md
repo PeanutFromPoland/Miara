@@ -6,6 +6,9 @@ zadaniami wyszukiwania. Schemat OpenAPI jest generowany przez FastAPI pod `/docs
 
 ## Uruchomienie
 
+Serwer i PostgreSQL można też uruchomić wspólnie z katalogu głównego:
+zobacz [instrukcję kontenerów i CI](../docs/kontenery-i-ci.md).
+
 Wymagane są Python 3.11+ oraz PostgreSQL. Serwer nie tworzy schematu po cichu:
 najpierw zastosuj migrację.
 
@@ -80,8 +83,4 @@ Prywatne mutacje wymagają `Authorization: Bearer ...` i nagłówka
 
 ## Granice obecnego MVP
 
-Dokumentacja projektu pozostawia wybór dostawcy bazy żywieniowej, zasad haseł,
-łączenia kont Google i miejsca OCR jako otwarte decyzje. Dlatego API nie udaje
-integracji żywieniowej ani OCR; bez migawek wartości zwraca szacunek częściowy,
-a bez adaptera lub potwierdzonych warunków źródła wyszukiwanie kończy się błędem
-`SOURCE_UNAVAILABLE`. Kontrakt nie zawiera usuwania konta ani endpointu synchronizacji zbiorczej.
+Projekt wybrał źródła danych żywieniowych i lokalny OCR. Adapter żywieniowy oraz OCR są w backlogu. Bez migawek wartości API zwraca szacunek częściowy. Przy wyłączonym źródle zadanie wyszukiwania kończy się kodem `SOURCE_UNAVAILABLE`. T-30 obejmuje podłączenie serwerowej synchronizacji we Flutterze. T-31 obejmuje usuwanie całego konta.
