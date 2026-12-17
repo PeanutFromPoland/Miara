@@ -9,14 +9,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 import jwt
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query, Request
+from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from jwt import InvalidTokenError
-from sqlalchemy import select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -38,6 +38,7 @@ from app.schemas import (
     SearchResponse, SessionResponse, SyncPageResponse, VersionInput, RefreshRequest,
 )
 from app.security import hash_password, hash_token, issue_access_token, new_refresh_token, verify_password
+from app.source import discover_metadata, is_source_url, may_process_source_content
 from app.sync import (
     Change, CursorExpired, delta_page, goal_id, journal_head, make_cursor, read_cursor,
     record_changes, snapshot_page, utc_timestamp, was_deleted,
@@ -56,6 +57,11 @@ app = FastAPI(title="Miara API", version="1.0.0", description="API aplikacji Mia
 })
 bearer_scheme = HTTPBearer(auto_error=False)
 GOAL_FIELDS = ("daily_kcal_target", "protein_g_target", "carbohydrate_g_target", "fat_g_target")
+ACTIVE_SEARCH_STATES = ("pending", "running", "cancelling")
+SEARCH_CAPACITY = 4  # The running search and up to three waiting searches.
+SEARCH_ADMISSION_LOCK = 0x4D494131
+SEARCH_EXECUTION_LOCK = 0x4D494132
+SEARCH_TIMEOUT_ERROR = {"code": "SEARCH_TIMEOUT", "message": "Przekroczono limit czasu wyszukiwania."}
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
@@ -83,9 +89,9 @@ async def integrity_error_handler(request: Request, exc: IntegrityError):
     return JSONResponse({"code": "CONFLICT", "message": "Operacja narusza ograniczenie danych.", "request_id": getattr(request.state, "request_id", None)}, status_code=409)
 
 
-def fail(status: int, code: str, message: str, details=None):
+def fail(status: int, code: str, message: str, details=None, headers=None):
     from fastapi import HTTPException
-    raise HTTPException(status_code=status, detail={"code": code, "message": message, "details": details})
+    raise HTTPException(status_code=status, detail={"code": code, "message": message, "details": details}, headers=headers)
 
 
 @app.exception_handler(Exception)
@@ -100,7 +106,8 @@ from fastapi import HTTPException
 @app.exception_handler(HTTPException)
 async def http_error_handler(request: Request, exc: HTTPException):
     detail = exc.detail if isinstance(exc.detail, dict) else {"code": "HTTP_ERROR", "message": str(exc.detail)}
-    return JSONResponse({**detail, "request_id": getattr(request.state, "request_id", None)}, status_code=exc.status_code)
+    return JSONResponse({**detail, "request_id": getattr(request.state, "request_id", None)},
+                        status_code=exc.status_code, headers=exc.headers)
 
 
 def profile_out(row: NutritionProfile):
@@ -297,29 +304,56 @@ async def startup():
             settings.ai_provider,
             type(exc).__name__,
         )
-    # Requeue jobs left in a non-terminal state after a process restart.
-    with SessionLocal() as db:
-        expire_old_searches(db)
-        pending = db.scalars(select(SearchRequest).where(SearchRequest.status.in_(["pending", "running"]))).all()
-        for job in pending:
-            job.status = "pending"
-        db.commit()
-        for job in pending:
-            asyncio.create_task(asyncio.to_thread(run_search, job.id))
+    app.state.search_wakeup = asyncio.Event()
+    app.state.search_task = asyncio.create_task(search_queue_worker(app.state.search_wakeup))
     app.state.retention_task = asyncio.create_task(retention_worker())
 
 
 @app.on_event("shutdown")
-async def stop_retention_worker():
-    task = getattr(app.state, "retention_task", None)
-    if task is not None:
+async def stop_workers():
+    tasks = [task for name in ("search_task", "retention_task")
+             if (task := getattr(app.state, name, None)) is not None]
+    for task in tasks:
         task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def search_queue_worker(wakeup: asyncio.Event):
+    while True:
+        wakeup.clear()
+        try:
+            if await asyncio.to_thread(process_next_search):
+                continue
+        except SQLAlchemyError as exc:
+            logger.warning("Search queue database unavailable type=%s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(wakeup.wait(), timeout=2)
+        except TimeoutError:
+            pass
+
+
+def process_next_search() -> bool:
+    with SessionLocal.begin() as guard:
+        if guard.get_bind().dialect.name == "postgresql":
+            if not guard.scalar(select(func.pg_try_advisory_xact_lock(SEARCH_EXECUTION_LOCK))):
+                return False
+        search_id = guard.scalar(
+            select(SearchRequest.id).where(SearchRequest.status.in_(ACTIVE_SEARCH_STATES))
+            .order_by(SearchRequest.created_at, SearchRequest.id).limit(1)
+        )
+        if search_id is None:
+            return False
+        run_search(search_id)
+        return True
 
 
 async def retention_worker():
     while True:
+        try:
+            await asyncio.to_thread(cleanup_expired_searches)
+        except SQLAlchemyError as exc:
+            logger.warning("Search retention database unavailable type=%s", type(exc).__name__)
         await asyncio.sleep(3600)
-        await asyncio.to_thread(cleanup_expired_searches)
 
 
 def cleanup_expired_searches():
@@ -804,43 +838,55 @@ async def update_match(version_id: str, ingredient_id: str, body: MatchInput, re
 
 
 @app.post("/v1/recipe-searches", status_code=202, tags=["search"], response_model=SearchCreatedResponse)
-async def create_search(body: SearchCriteria, background: BackgroundTasks, request: Request,
+async def create_search(body: SearchCriteria, request: Request,
                         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
                         account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
     def op():
         now = now_utc()
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(select(func.pg_advisory_xact_lock(SEARCH_ADMISSION_LOCK)))
+        active_count = db.scalar(select(func.count()).select_from(SearchRequest).where(
+            SearchRequest.status.in_(ACTIVE_SEARCH_STATES),
+            or_(SearchRequest.status != "pending", SearchRequest.deadline_at > now),
+        ))
+        if active_count >= SEARCH_CAPACITY:
+            fail(429, "SEARCH_QUEUE_FULL", "Kolejka wyszukiwania jest pełna. Spróbuj ponownie za chwilę.",
+                 headers={"Retry-After": "3"})
         job = SearchRequest(account_id=account.id, criteria=body.model_dump(exclude_none=True), status="pending",
                             created_at=now, deadline_at=now + timedelta(seconds=settings.search_timeout_seconds))
         db.add(job)
         db.flush()
         response = {"search_id": job.id, "status": job.status, "created_at": now.isoformat(), "deadline_at": job.deadline_at.isoformat()}
-        background.add_task(run_search, job.id)
-        return 202, response
-    return await idempotent(request, db, account, idempotency_key, op)
+        return 202, response, Change("recipe_search", job.id, "create")
+    response = await idempotent(request, db, account, idempotency_key, op)
+    if wakeup := getattr(request.app.state, "search_wakeup", None):
+        wakeup.set()
+    return response
 
 
 def run_search(search_id: str):
     with SessionLocal() as db:
-        job = db.get(SearchRequest, search_id)
-        if job is None or job.status in {"completed", "partial", "failed", "cancelled"}:
+        job = db.get(SearchRequest, search_id, with_for_update=True)
+        if job is None or job.status not in ACTIVE_SEARCH_STATES:
             return
-        if job.cancel_requested:
-            job.status = "cancelled"
-            job.finished_at = now_utc()
-            job.expires_at = job.finished_at + timedelta(days=settings.search_retention_days)
+        if job.cancel_requested or job.deadline_at <= now_utc():
+            complete_search(job, "failed", error=SEARCH_TIMEOUT_ERROR)
             db.commit()
             return
         job.status = "running"
-        db.commit()
         criteria = dict(job.criteria)
         deadline = job.deadline_at
-    if not settings.recipe_discovery_url:
-        if not settings.recipe_source_terms_confirmed:
-            finish_search(search_id, "failed", error={"code": "SOURCE_UNAVAILABLE", "message": "Przed użyciem źródła operator musi potwierdzić warunki serwisu."})
-            return
+        seen_urls = set(db.scalars(
+            select(RecipeSource.canonical_url).join(RecipeVersion, RecipeVersion.source_id == RecipeSource.id)
+            .where(RecipeVersion.id.in_(job.result_ids or []))
+        )) if job.result_ids else set()
+        db.commit()
     remaining = (deadline - now_utc()).total_seconds()
     if remaining <= 0:
-        finish_search(search_id, "failed", error={"code": "SEARCH_TIMEOUT", "message": "Przekroczono limit czasu wyszukiwania."})
+        finish_search(search_id, "failed", error=SEARCH_TIMEOUT_ERROR)
+        return
+    if not settings.recipe_source_terms_confirmed:
+        finish_search(search_id, "failed", error={"code": "SOURCE_UNAVAILABLE", "message": "Przed użyciem źródła operator musi potwierdzić warunki serwisu."})
         return
     headers = {"Authorization": f"Bearer {settings.recipe_discovery_api_key}"} if settings.recipe_discovery_api_key else {}
     try:
@@ -850,17 +896,24 @@ def run_search(search_id: str):
             response.raise_for_status()
             payload = response.json()
         else:
-            from app.source import discover_metadata
             payload = discover_metadata(criteria, remaining)
         candidates = payload.get("results", [])
         warnings = payload.get("warnings", [])
         for candidate in candidates[:criteria.get("limit", 20)]:
+            if not search_can_continue(search_id):
+                break
+            if not isinstance(candidate, dict) or not isinstance(candidate.get("source"), dict):
+                continue
+            url = candidate["source"].get("url")
+            if not isinstance(url, str) or not is_source_url(url) or url in seen_urls:
+                continue
+            seen_urls.add(url)
             extraction_input = candidate.pop("extraction_input", None)
-            if extraction_input is not None:
-                if not settings.source_content_processing_allowed:
-                    candidate.pop("ingredients", None)
-                    warnings = list(warnings) + ["SOURCE_CONTENT_RESTRICTED"]
-                    extraction_input = None
+            if extraction_input is not None and not may_process_source_content(
+                candidate, settings.source_content_processing_allowed
+            ):
+                warnings = list(warnings) + ["SOURCE_CONTENT_RESTRICTED"]
+                extraction_input = None
             if extraction_input is not None:
                 remaining = (deadline - now_utc()).total_seconds()
                 if remaining <= 0:
@@ -875,20 +928,14 @@ def run_search(search_id: str):
                     warnings = list(warnings) + ["MODEL_FALLBACK_TEMPLATE"]
             save_candidate(search_id, candidate)
         with SessionLocal() as db:
-            job = db.get(SearchRequest, search_id)
-            if job is None or job.status in {"completed", "partial", "failed", "cancelled", "expired"}:
+            job = db.get(SearchRequest, search_id, with_for_update=True)
+            if job is None or job.status not in ACTIVE_SEARCH_STATES:
                 return
-            if job.cancel_requested:
-                job.status = "cancelled"
-            elif now_utc() >= job.deadline_at:
-                job.status = "partial" if job.result_ids else "failed"
-                job.warnings = list(warnings) + ["SEARCH_TIMEOUT"]
-                job.error = None if job.result_ids else {"code": "SEARCH_TIMEOUT", "message": "Przekroczono limit czasu wyszukiwania."}
+            if now_utc() >= job.deadline_at:
+                complete_search(job, "partial" if job.result_ids else "failed",
+                                warnings=[*warnings, "SEARCH_TIMEOUT"], error=None if job.result_ids else SEARCH_TIMEOUT_ERROR)
             else:
-                job.status = "partial" if warnings else "completed"
-                job.warnings = list(warnings)
-            job.finished_at = now_utc()
-            job.expires_at = job.finished_at + timedelta(days=settings.search_retention_days)
+                complete_search(job, "partial" if warnings else "completed", warnings=warnings)
             db.commit()
     except Exception as exc:
         logger.warning("Recipe discovery failed search_id=%s type=%s", search_id, type(exc).__name__)
@@ -900,17 +947,17 @@ def run_search(search_id: str):
 def save_candidate(search_id: str, candidate: dict):
     # The configured adapter must observe the source allowlist, robots.txt, terms and content-use policy.
     try:
-        title = str(candidate["title"]).strip()
+        title = str(candidate["title"]).strip()[:500]
         url = str(candidate["source"]["url"])
         parsed = urlparse(url)
-        if not title or parsed.scheme != "https" or parsed.hostname not in {"aniagotuje.pl", "www.aniagotuje.pl"} or parsed.username or parsed.password:
+        if not title or not is_source_url(url):
             return
-        usage = candidate.get("usage_status", "metadata_only")
-        permitted = usage in {"licensed", "permitted", "legal_basis_confirmed"}
+        permitted = may_process_source_content(candidate, settings.source_content_processing_allowed)
+        usage = candidate["usage_status"] if permitted else "metadata_only"
         domain = parsed.hostname
         with SessionLocal() as db:
-            job = db.get(SearchRequest, search_id)
-            if job is None:
+            job = db.get(SearchRequest, search_id, with_for_update=True)
+            if job is None or job.status != "running" or job.cancel_requested or job.deadline_at <= now_utc():
                 return
             source = db.scalar(select(RecipeSource).where(RecipeSource.canonical_url == url))
             if source is None:
@@ -930,15 +977,13 @@ def save_candidate(search_id: str, candidate: dict):
             data = {"title": title, "estimate_total": None, "estimate_per_serving": None,
                     "missing": [{"field": "ingredients", "reason": "Dane składników nie zostały trwale zachowane bez potwierdzonej podstawy użycia."}],
                     "match": {"status": "unverified", "reasons": ["niezweryfikowany skład"]}}
-            for key in ("model_status", "template_type"):
-                if key in candidate:
-                    data[key] = candidate[key]
-            if candidate.get("model_status") == "fallback_template":
-                data["missing"] = candidate.get("missing", data["missing"])
             if permitted:
-                for key in ("ingredients", "servings", "total_mass_g", "prep_time_minutes", "cook_time_minutes", "declared_nutrition", "changes"):
+                for key in ("ingredients", "servings", "total_mass_g", "prep_time_minutes", "cook_time_minutes",
+                            "declared_nutrition", "changes", "model_status", "template_type"):
                     if key in candidate:
                         data[key] = candidate[key]
+                if candidate.get("model_status") == "fallback_template":
+                    data["missing"] = candidate.get("missing", data["missing"])
                 calculation = estimate_recipe(data.get("ingredients"), data.get("servings"))
                 data.update(calculation)
             profile = db.scalar(select(NutritionProfile).where(NutritionProfile.account_id == job.account_id))
@@ -970,6 +1015,8 @@ def assess_match(recipe_data: dict, profile: NutritionProfile | None, criteria: 
     criteria_unverifiable = []
     if criteria.get("dish_name"):
         criteria_used.append("dish_name")
+    if criteria.get("vegetarian_only"):
+        criteria_unverifiable.append("vegetarian_only")
     maximum_time = criteria.get("max_time_minutes")
     if maximum_time is not None:
         prep, cook = recipe_data.get("prep_time_minutes"), recipe_data.get("cook_time_minutes")
@@ -1009,22 +1056,36 @@ def assess_match(recipe_data: dict, profile: NutritionProfile | None, criteria: 
             "criteria_not_met": criteria_not_met, "criteria_unverifiable": criteria_unverifiable}
 
 
+def search_can_continue(search_id: str) -> bool:
+    with SessionLocal() as db:
+        return db.scalar(select(SearchRequest.id).where(
+            SearchRequest.id == search_id,
+            SearchRequest.status == "running",
+            SearchRequest.cancel_requested.is_(False),
+            SearchRequest.deadline_at > now_utc(),
+        )) is not None
+
+
 def search_has_results(search_id: str) -> bool:
     with SessionLocal() as db:
         job = db.get(SearchRequest, search_id)
         return bool(job and job.result_ids)
 
 
+def complete_search(job: SearchRequest, status: str, warnings=None, error=None):
+    job.status = "cancelled" if job.cancel_requested else status
+    job.warnings = [] if job.cancel_requested else (warnings or [])
+    job.error = None if job.cancel_requested else error
+    job.finished_at = now_utc()
+    job.expires_at = job.finished_at + timedelta(days=settings.search_retention_days)
+
+
 def finish_search(search_id: str, status: str, warnings=None, error=None):
     with SessionLocal() as db:
-        job = db.get(SearchRequest, search_id)
-        if job is None or job.status in {"completed", "partial", "failed", "cancelled"}:
+        job = db.get(SearchRequest, search_id, with_for_update=True)
+        if job is None or job.status not in ACTIVE_SEARCH_STATES:
             return
-        job.status = "cancelled" if job.cancel_requested else status
-        job.warnings = [] if job.cancel_requested else (warnings or [])
-        job.error = None if job.cancel_requested else error
-        job.finished_at = now_utc()
-        job.expires_at = job.finished_at + timedelta(days=settings.search_retention_days)
+        complete_search(job, status, warnings, error)
         db.commit()
 
 
@@ -1086,18 +1147,15 @@ def expire_old_searches(db: Session):
 def get_search(search_id: str, limit: int = 20, cursor: str | None = None, account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
     if not 1 <= limit <= 100:
         fail(422, "VALIDATION_ERROR", "Limit musi być od 1 do 100.")
-    job = db.get(SearchRequest, search_id)
+    job = db.get(SearchRequest, search_id, with_for_update=True)
     if job is None or job.account_id != account.id:
         fail(404, "NOT_FOUND", "Nie znaleziono zadania wyszukiwania.")
     if job.status == "expired" or (job.expires_at is not None and job.expires_at <= now_utc()):
         expire_old_searches(db)
         fail(410, "SEARCH_EXPIRED", "Wyniki wyszukiwania wygasły.")
-    if job.status in {"pending", "running", "cancelling"} and now_utc() >= job.deadline_at:
-        job.status = "partial" if job.result_ids else "failed"
-        job.warnings = [*(job.warnings or []), "SEARCH_TIMEOUT"]
-        job.error = None if job.result_ids else {"code": "SEARCH_TIMEOUT", "message": "Przekroczono limit czasu wyszukiwania."}
-        job.finished_at = now_utc()
-        job.expires_at = job.finished_at + timedelta(days=settings.search_retention_days)
+    if job.status in ACTIVE_SEARCH_STATES and now_utc() >= job.deadline_at:
+        complete_search(job, "partial" if job.result_ids else "failed",
+                        warnings=[*(job.warnings or []), "SEARCH_TIMEOUT"], error=None if job.result_ids else SEARCH_TIMEOUT_ERROR)
         db.commit()
     return search_result(db, job, account.id, cursor, limit)
 
@@ -1106,16 +1164,20 @@ def get_search(search_id: str, limit: int = 20, cursor: str | None = None, accou
           responses={202: {"model": CancelSearchResponse, "description": "Anulowanie przyjęte"}})
 async def cancel_search(search_id: str, request: Request, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"), account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
     def op():
-        job = db.get(SearchRequest, search_id)
+        job = db.get(SearchRequest, search_id, with_for_update=True)
         if job is None or job.account_id != account.id:
             fail(404, "NOT_FOUND", "Nie znaleziono zadania wyszukiwania.")
         if job.status == "expired":
             fail(410, "SEARCH_EXPIRED", "Wyniki wyszukiwania wygasły.")
+        change = Change("recipe_search", job.id, "cancel")
         if job.status in {"completed", "partial", "failed", "cancelled"}:
-            return 200, {"search_id": job.id, "status": job.status}
+            return 200, {"search_id": job.id, "status": job.status}, change
         job.cancel_requested = True
+        if job.status == "pending":
+            complete_search(job, "cancelled")
+            return 200, {"search_id": job.id, "status": job.status}, change
         job.status = "cancelling"
         db.flush()
-        return 202, {"search_id": job.id, "status": job.status}
+        return 202, {"search_id": job.id, "status": job.status}, change
     return await idempotent(request, db, account, idempotency_key, op)
 

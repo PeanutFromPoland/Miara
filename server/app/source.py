@@ -14,6 +14,8 @@ import httpx
 BOT = "MiaraRecipeDiscovery/0.1"
 ROOT = "https://aniagotuje.pl"
 SITEMAP = ROOT + "/sitemap.xml"
+SOURCE_DOMAINS = {"aniagotuje.pl", "www.aniagotuje.pl"}
+CONTENT_USAGE_STATUSES = {"licensed", "permitted", "legal_basis_confirmed"}
 _last_request_at = 0.0
 _request_lock = threading.Lock()
 _sitemap_cache: tuple[float, list[str]] | None = None
@@ -76,9 +78,33 @@ def _contains_recipe_type(value) -> bool:
     return False
 
 
+def is_source_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname in SOURCE_DOMAINS
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in {None, 443}
+        )
+    except ValueError:
+        return False
+
+
+def may_process_source_content(candidate: dict, enabled: bool) -> bool:
+    source = candidate.get("source")
+    url = source.get("url") if isinstance(source, dict) else None
+    return (
+        enabled
+        and isinstance(url, str)
+        and is_source_url(url)
+        and candidate.get("usage_status") in CONTENT_USAGE_STATUSES
+    )
+
+
 def _allowed(url: str, robots: RobotFileParser) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme == "https" and parsed.hostname in {"aniagotuje.pl", "www.aniagotuje.pl"} and robots.can_fetch(BOT, url)
+    return is_source_url(url) and robots.can_fetch(BOT, url)
 
 
 def _throttle():
@@ -153,7 +179,7 @@ def discover_metadata(criteria: dict, timeout: float) -> dict:
         matches = [url for url in urls if all(term in _normalize(urlparse(url).path) for term in terms)]
         if not terms:
             matches = urls
-        if any(criteria.get(key) is not None for key in (
+        if criteria.get("vegetarian_only") or any(criteria.get(key) is not None for key in (
             "max_time_minutes", "max_ingredient_count", "kcal_per_serving", "protein_g_per_serving",
             "carbohydrate_g_per_serving", "fat_g_per_serving"
         )):
@@ -168,9 +194,11 @@ def discover_metadata(criteria: dict, timeout: float) -> dict:
             try:
                 _throttle()
                 with client.stream("GET", url) as response:
+                    if response.status_code in {401, 403, 429}:
+                        warnings.append("SOURCE_UNAVAILABLE")
+                        break
                     response.raise_for_status()
-                    final = urlparse(str(response.url))
-                    if final.scheme != "https" or final.hostname not in {"aniagotuje.pl", "www.aniagotuje.pl"}:
+                    if not _allowed(str(response.url), robots):
                         continue
                     body = bytearray()
                     for chunk in response.iter_bytes():

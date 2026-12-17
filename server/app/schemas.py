@@ -319,6 +319,7 @@ class DiaryEntryPatch(APIModel):
 
 class SearchCriteria(APIModel):
     dish_name: str | None = Field(default=None, max_length=200)
+    vegetarian_only: bool = False
     max_time_minutes: int | None = Field(default=None, gt=0, le=1440)
     max_ingredient_count: int | None = Field(default=None, gt=0, le=200)
     kcal_per_serving: dict[str, float] | None = None

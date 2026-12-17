@@ -40,8 +40,8 @@ oznaczony `model_status: "fallback_template"` i ostrzeżenie
 - `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` — adres, model i opcjonalny klucz dostawcy.
 - `RECIPE_DISCOVERY_URL` — opcjonalny adres adaptera wyszukiwania. Adapter przyjmuje kryteria JSON i zwraca `{ "results": [...], "warnings": [] }`.
 - `RECIPE_DISCOVERY_API_KEY` — opcjonalny klucz adaptera wyszukiwania.
-- `RECIPE_SOURCE_TERMS_CONFIRMED` — wymagane `true` przed włączeniem wbudowanego adaptera AniaGotuje, po sprawdzeniu aktualnych warunków serwisu.
-- `SOURCE_CONTENT_PROCESSING_ALLOWED` — domyślnie `false`; zezwala na przekazanie krótkiego fragmentu strony do wybranego modelu po sprawdzeniu warunków źródła.
+- `RECIPE_SOURCE_TERMS_CONFIRMED` — wymagane `true` przed włączeniem dowolnego adaptera AniaGotuje, po potwierdzeniu zakresu użycia.
+- `SOURCE_CONTENT_PROCESSING_ALLOWED` — domyślnie `false`. Zezwala na użycie treści tylko przy potwierdzonej podstawie dla konkretnego kandydata.
 - `GOOGLE_CLIENT_ID` — opcjonalny identyfikator klienta do weryfikacji logowania Google.
 
 Jeśli nie ustawiono `RECIPE_DISCOVERY_URL`, wbudowany adapter odczytuje sitemapę,
