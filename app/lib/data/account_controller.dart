@@ -455,6 +455,29 @@ class AccountController extends ChangeNotifier {
     );
   }
 
+  /// Klucz lokalnego szkicu odczytu etykiety (ADR-025): tylko pola i korekty,
+  /// bez zdjęcia, przypisany do konta i usuwany przy wylogowaniu.
+  static const labelDraftKey = 'label_draft';
+
+  Future<Map<String, String>?> labelDraft() async {
+    final scope = _scope;
+    if (!activeSession || scope == null) return null;
+    final draft = await repository.store.catalogItem(scope, labelDraftKey);
+    return draft?.map((key, value) => MapEntry(key, '$value'));
+  }
+
+  Future<void> saveLabelDraft(Map<String, String> fields) async {
+    final scope = _scope;
+    if (!activeSession || scope == null) return;
+    await repository.store.saveCatalogItem(scope, labelDraftKey, fields);
+  }
+
+  Future<void> discardLabelDraft() async {
+    final scope = _scope;
+    if (scope == null) return;
+    await repository.store.deleteCatalogItem(scope, labelDraftKey);
+  }
+
   Future<bool> saveDiary({
     DiaryMeal? meal,
     required String day,
@@ -462,6 +485,8 @@ class AccountController extends ChangeNotifier {
     required Nutrition nutrition,
     num? quantity,
     String? unit,
+    String origin = 'manual',
+    bool finishLabelDraft = false,
   }) {
     final body = {
       'date': day,
@@ -469,7 +494,7 @@ class AccountController extends ChangeNotifier {
       'quantity': quantity,
       'unit': unit,
       'nutrition_snapshot': nutrition.snapshot(),
-      if (meal == null) 'origin': 'manual',
+      if (meal == null) 'origin': origin,
     };
     return _queue(
       kind: ResourceKind.diary,
@@ -478,10 +503,11 @@ class AccountController extends ChangeNotifier {
       body: body,
       preview: {
         ...body,
-        'origin': meal?.origin ?? 'manual',
+        'origin': meal?.origin ?? origin,
         'plan_entry_id': meal?.planEntryId,
         'recipe_version_id': meal?.recipeId,
       },
+      finishCatalogItem: finishLabelDraft ? labelDraftKey : null,
     );
   }
 
@@ -504,6 +530,7 @@ class AccountController extends ChangeNotifier {
     String? dependency,
     String? recipeId,
     String? recipeTitle,
+    String? finishCatalogItem,
   }) {
     final mutation = PendingMutation(
       id: newOperationId(),
@@ -530,6 +557,7 @@ class AccountController extends ChangeNotifier {
         mutation,
         recipeId: recipeId,
         recipeTitle: recipeTitle,
+        finishCatalogItem: finishCatalogItem,
       ),
     );
   }

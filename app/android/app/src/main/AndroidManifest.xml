@@ -1,5 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Odczyt etykiety (RF-M18): aparat jako sensor. Zgoda jest pytana
+         dopiero przy pierwszym użyciu „Zrób zdjęcie”; odmowa prowadzi do
+         wyboru zdjęcia z telefonu albo ręcznego wpisu. Wybór z galerii używa
+         systemowego Photo Pickera i nie wymaga uprawnień do pamięci. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:label="app"
         android:allowBackup="false"
@@ -42,6 +48,9 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE"/>
         </intent>
     </queries>
 </manifest>

@@ -1,11 +1,12 @@
 part of 'main.dart';
 
 class _AccountDay extends StatelessWidget {
-  const _AccountDay(this.account, this.tab, this.navigate);
+  const _AccountDay(this.account, this.tab, this.navigate, {this.labelScanner});
 
   final AccountController account;
   final int tab;
   final ValueChanged<int> navigate;
+  final LabelScanner? labelScanner;
 
   @override
   Widget build(BuildContext context) {
@@ -87,11 +88,24 @@ class _AccountDay extends StatelessWidget {
                 child: const Text('Znajdź przepis'),
               ),
             if (tab == 3)
-              OutlinedButton(
-                onPressed: account.saving
-                    ? null
-                    : () => _editDiary(context, account),
-                child: const Text('Dodaj wpis ręcznie'),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: account.saving
+                        ? null
+                        : () => _openLabelScan(context, account, labelScanner),
+                    icon: const Icon(Icons.photo_camera_outlined),
+                    label: const Text('Skanuj etykietę'),
+                  ),
+                  OutlinedButton(
+                    onPressed: account.saving
+                        ? null
+                        : () => _editDiary(context, account),
+                    child: const Text('Dodaj wpis ręcznie'),
+                  ),
+                ],
               ),
           ],
         ],

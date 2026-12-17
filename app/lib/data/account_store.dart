@@ -90,10 +90,19 @@ class AccountStore {
     PendingMutation mutation, {
     String? recipeId,
     String? recipeTitle,
+    String? finishCatalogItem,
   }) async {
     final db = await _open();
     await db.transaction((tx) async {
       await tx.insert('account_outbox', _outboxValues(scope, mutation));
+      // Zatwierdzenie wpisu i zakończenie szkicu w jednej transakcji (ADR-025).
+      if (finishCatalogItem != null) {
+        await tx.delete(
+          'catalog_cache',
+          where: 'scope = ? AND key = ?',
+          whereArgs: [scope, finishCatalogItem],
+        );
+      }
       if (recipeId != null && recipeTitle != null) {
         await _title(tx, scope, recipeId, recipeTitle);
       }
@@ -339,6 +348,14 @@ class AccountStore {
       whereArgs: [scope, key],
     );
     return rows.isEmpty ? null : _json(rows.single['payload']);
+  }
+
+  Future<void> deleteCatalogItem(String scope, String key) async {
+    await (await _open()).delete(
+      'catalog_cache',
+      where: 'scope = ? AND key = ?',
+      whereArgs: [scope, key],
+    );
   }
 
   static Future<void> _title(

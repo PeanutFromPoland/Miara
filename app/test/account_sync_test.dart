@@ -7,6 +7,10 @@ import 'package:app/data/account_models.dart';
 import 'package:app/data/account_repository.dart';
 import 'package:app/data/account_store.dart';
 import 'package:app/data/recipe_catalog.dart';
+import 'package:app/label/label_reading.dart';
+import 'package:app/label/label_scanner.dart';
+import 'package:app/main.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -283,6 +287,192 @@ void main() {
       );
     },
   );
+
+  test(
+    'label draft survives restart per account and ends with the diary entry',
+    () async {
+      final api = _SyncApi();
+      addTearDown(api.close);
+      final sessions = _Sessions();
+      const account = AccountIdentity(
+        id: 'A',
+        email: 'a@example.test',
+        timeZone: 'Europe/Warsaw',
+      );
+      final scope = jsonEncode([api.serverOrigin, account.id]);
+      await sessions.save(
+        api.serverOrigin,
+        StoredSession(account, _credentials),
+      );
+      api.offline = true;
+      Future<AccountController> open() async {
+        final controller = AccountController(
+          AccountRepository(api, store),
+          sessions,
+          now: () => DateTime.utc(2026, 11, 30, 12),
+        );
+        await controller.start();
+        return controller;
+      }
+
+      var controller = await open();
+      await controller.saveLabelDraft({'name': 'Jogurt', 'kcal': '61'});
+      controller.dispose();
+      await store.close();
+      store = _open(directory);
+      api.setSession(_credentials);
+      controller = await open();
+      addTearDown(controller.dispose);
+      expect(await controller.labelDraft(), {'name': 'Jogurt', 'kcal': '61'});
+      expect(
+        await store.catalogItem(
+          jsonEncode([api.serverOrigin, 'B']),
+          'label_draft',
+        ),
+        isNull,
+      );
+
+      expect(
+        await controller.saveDiary(
+          day: day,
+          name: 'Jogurt',
+          quantity: 125,
+          unit: 'g',
+          nutrition: Nutrition({Nutrient.kcal: 76.25}),
+          origin: 'label',
+          finishLabelDraft: true,
+        ),
+        isTrue,
+      );
+      expect(await controller.labelDraft(), isNull);
+      final pending = (await store.load(scope)).pending.single;
+      expect(pending.body['origin'], 'label');
+      expect(pending.body.keys, isNot(contains('image')));
+
+      await controller.saveLabelDraft({'name': 'Serek'});
+      api.setSession(null);
+      expect(await controller.labelDraft(), isNull);
+      expect(await store.catalogItem(scope, 'label_draft'), {'name': 'Serek'});
+    },
+  );
+
+  testWidgets('label scan fills a draft that is confirmed into the diary', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 915);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final api = _SyncApi()..offline = true;
+    final sessions = _Sessions();
+    const account = AccountIdentity(
+      id: 'A',
+      email: 'a@example.test',
+      timeZone: 'Europe/Warsaw',
+    );
+    final scope = jsonEncode([api.serverOrigin, account.id]);
+    await sessions.save(api.serverOrigin, StoredSession(account, _credentials));
+    final scanner = _FakeScanner([
+      const LabelScan(LabelScanStatus.denied),
+      LabelScan(LabelScanStatus.recognized, [
+        for (final line
+            in 'w 100 g\nEnergia 418 kJ / 100 kcal\nTłuszcz 3 g\nBiałko 10 g'
+                .split('\n'))
+          OcrLine(line),
+      ]),
+    ]);
+    await tester.pumpWidget(
+      MiaraApp(
+        accountRepository: AccountRepository(api, store),
+        sessionStore: sessions,
+        labelScanner: scanner,
+      ),
+    );
+    Future<void> settle() async {
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+    }
+
+    await settle();
+    await tester.tap(find.text('Dziennik').last);
+    await settle();
+    await tester.tap(find.text('Skanuj etykietę'));
+    await settle();
+
+    await tester.tap(find.text('Zrób zdjęcie'));
+    await settle();
+    expect(find.textContaining('Brak dostępu do aparatu'), findsOneWidget);
+
+    await tester.tap(find.text('Wybierz z telefonu'));
+    await settle();
+    expect(scanner.sources, [LabelSource.camera, LabelSource.gallery]);
+    expect(find.textContaining('Sprawdź odczyt'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextFormField>(find.byKey(const ValueKey('label-kcal')))
+          .controller!
+          .text,
+      '100',
+    );
+    expect(
+      tester
+          .widget<TextFormField>(
+            find.byKey(const ValueKey('label-carbohydrate_g')),
+          )
+          .controller!
+          .text,
+      isEmpty,
+    );
+    Future<void> type(String key, String text) async {
+      final field = find.byKey(ValueKey('label-$key'));
+      await tester.ensureVisible(field);
+      await tester.enterText(field, text);
+    }
+
+    await type('name', 'Serek');
+    await tester.ensureVisible(find.text('Część opakowania'));
+    await tester.tap(find.text('Część opakowania'));
+    await tester.pump();
+    await type('package_amount', '250');
+    await type('portion', '1/2');
+    await tester.pump();
+    expect(find.text('Do dziennika: 125 g'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 500));
+    await settle();
+    expect(
+      (await tester.runAsync(
+        () => store.catalogItem(scope, 'label_draft'),
+      ))!['name'],
+      'Serek',
+    );
+
+    final confirm = find.text('Zatwierdź i zapisz w dzienniku');
+    await tester.ensureVisible(confirm);
+    await tester.tap(confirm);
+    await settle();
+    await tester.pump(const Duration(seconds: 1));
+    await settle();
+    expect(find.text('Serek'), findsOneWidget);
+    final local = (await tester.runAsync(() => store.load(scope)))!;
+    final entry = local.pending.single.body;
+    expect(entry['origin'], 'label');
+    expect(entry['quantity'], 125);
+    expect(entry['unit'], 'g');
+    expect((entry['nutrition_snapshot'] as Map)['kcal'], 125);
+    expect((entry['nutrition_snapshot'] as Map)['carbohydrate_g'], isNull);
+    expect(
+      await tester.runAsync(() => store.catalogItem(scope, 'label_draft')),
+      isNull,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await settle();
+    api.close();
+    await tester.runAsync(store.close);
+  });
 
   test('per-nutrient totals preserve known zero and signal missing values', () {
     expect(
@@ -863,5 +1053,17 @@ class _SyncApi extends ApiClient {
       loseResponse = false;
       throw _network;
     }
+  }
+}
+
+class _FakeScanner implements LabelScanner {
+  _FakeScanner(this.results);
+  final List<LabelScan> results;
+  final sources = <LabelSource>[];
+
+  @override
+  Future<LabelScan> scan(LabelSource source) async {
+    sources.add(source);
+    return results.removeAt(0);
   }
 }

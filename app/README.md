@@ -44,6 +44,27 @@ otrzymują atrybut `ReadOnly`. Gotowe APK/AAB są kopiowane do `app/build/app/ou
 gdzie oczekuje ich Flutter. Zwykłe `flutter run` i uruchamianie przez F5 nadal działają.
 Poza OneDrive używany jest standardowy katalog `build`.
 
+## Odczyt etykiety aparatem (T-22/T-33)
+
+W **Dzienniku** przycisk **Skanuj etykietę** otwiera odczyt tabeli wartości odżywczych.
+Zdjęcie można zrobić aparatem albo wybrać z telefonu. Tekst rozpoznaje lokalnie
+ML Kit Text Recognition z modelem łacińskim dołączonym do APK, więc pierwszy odczyt
+działa bez internetu. Parser (`lib/label/label_reading.dart`) wyszukuje energię, tłuszcz,
+węglowodany i białko oraz jednostkę odniesienia (100 g / 100 ml). Czego nie odczyta,
+zostaje puste, czyli „brak danych”, a nie zero.
+
+Przed zapisem użytkownik poprawia wartości i podaje zjedzoną ilość: bezpośrednio albo
+jako zawartość opakowania i zjedzoną część (`1/2`, `0,5`, `50%`). Wpis trafia do dziennika
+z `origin: "label"` dopiero po zatwierdzeniu. Szkic pól (bez zdjęcia) zapisuje się w SQLite
+per konto i wraca po restarcie. Zatwierdzenie zapisuje wpis i usuwa szkic w jednej transakcji.
+Odrzucenie lub wylogowanie usuwa szkic. Robocza kopia zdjęcia w cache aplikacji jest kasowana
+zaraz po odczycie. Oryginał w galerii pozostaje bez zmian, a do serwera nie trafia żaden obraz.
+
+Uprawnienie `CAMERA` jest pytane przy pierwszym **Zrób zdjęcie**. Po odmowie można wybrać
+zdjęcie z telefonu albo wpisać wartości ręcznie. Na emulatorze kamerę tylną ustaw w AVD
+Managerze na *VirtualScene* lub *Emulated*, albo wgraj zdjęcie etykiety do galerii
+(przeciągnij plik na okno emulatora) i użyj **Wybierz z telefonu**.
+
 ## Adres serwera
 
 Adres API podaj przy uruchomieniu lub kompilacji przez `API_BASE_URL`:

@@ -10,8 +10,11 @@ import 'data/account_models.dart';
 import 'data/account_repository.dart';
 import 'data/account_store.dart';
 import 'data/recipe_catalog.dart';
+import 'label/label_reading.dart';
+import 'label/label_scanner.dart';
 
 part 'account_views.dart';
+part 'label_views.dart';
 
 const _paper = Color(0xFFF4EEE5);
 const _paperBright = Color(0xFFFFFAF2);
@@ -24,10 +27,16 @@ const _line = Color(0xFFCFC2BB);
 void main() => runApp(const MiaraApp());
 
 class MiaraApp extends StatelessWidget {
-  const MiaraApp({super.key, this.accountRepository, this.sessionStore});
+  const MiaraApp({
+    super.key,
+    this.accountRepository,
+    this.sessionStore,
+    this.labelScanner,
+  });
 
   final AccountRepository? accountRepository;
   final SessionStore? sessionStore;
+  final LabelScanner? labelScanner;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -42,15 +51,16 @@ class MiaraApp extends StatelessWidget {
         selectionHandleColor: _orange,
       ),
     ),
-    home: _MiaraHome(accountRepository, sessionStore),
+    home: _MiaraHome(accountRepository, sessionStore, labelScanner),
   );
 }
 
 class _MiaraHome extends StatefulWidget {
-  const _MiaraHome(this.repository, this.sessions);
+  const _MiaraHome(this.repository, this.sessions, this.labelScanner);
 
   final AccountRepository? repository;
   final SessionStore? sessions;
+  final LabelScanner? labelScanner;
 
   @override
   State<_MiaraHome> createState() => _MiaraHomeState();
@@ -482,7 +492,12 @@ class _MiaraHomeState extends State<_MiaraHome> with WidgetsBindingObserver {
 
   Widget _screen() {
     return switch (_tab) {
-      0 || 2 || 3 => _AccountDay(_account, _tab, _goTo),
+      0 || 2 || 3 => _AccountDay(
+        _account,
+        _tab,
+        _goTo,
+        labelScanner: widget.labelScanner,
+      ),
       1 => DiscoverScreen(
         recipes: [
           for (final item in _serverResults)
